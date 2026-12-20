@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ModPackage } from '../src/core/schema/modSchema';
 import {
+  ALL_BUILTIN_MOD_KEYS,
   BUILTIN_MOD_DESCRIPTORS,
   DEFAULT_BUILD_MOD_KEYS,
   type BuiltinModKey,
@@ -28,7 +29,7 @@ export interface BuildCatalogOptions {
  */
 export function detectAvailableBuiltinKeys(publicDir: string): BuiltinModKey[] {
   const out: BuiltinModKey[] = [];
-  for (const key of ['sample', 'roguelike', 'jyx2'] as const) {
+  for (const key of ALL_BUILTIN_MOD_KEYS) {
     const desc = BUILTIN_MOD_DESCRIPTORS[key];
     if (desc.jsonFile) {
       const diskPath = path.join(publicDir, 'mods', desc.jsonFile);
@@ -118,7 +119,7 @@ export function pruneRulesFor(
   const rules: PruneRule[] = [];
 
   // 1. Unselected MOD package JSONs
-  for (const key of ['sample', 'roguelike', 'jyx2'] as const) {
+  for (const key of ALL_BUILTIN_MOD_KEYS) {
     if (kept.has(key)) continue;
     const desc = BUILTIN_MOD_DESCRIPTORS[key];
     if (desc.jsonFile) rules.push({ kind: 'file', rel: `mods/${desc.jsonFile}` });

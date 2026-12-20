@@ -16,7 +16,12 @@ export function prepareWorldTerrains(publicDir: string, keys: readonly BuiltinMo
   const urls: Record<string, string> = {};
   for (const key of keys) {
     if (key === 'roguelike') continue;
-    const { file, cells, width, base, scale } = maps[key];
+    // Only the two archived TerrainData layouts above exist here. Workshop-converted
+    // MODs (e.g. `jy_ry`) carry no `maps` record, so skip them instead of
+    // destructuring undefined — that used to throw inside Vite's config() hook.
+    const map = maps[key as keyof typeof maps];
+    if (!map) continue;
+    const { file, cells, width, base, scale } = map;
     const source = path.resolve(publicDir, '../../jyx2/Assets', file);
     const url = `/assets/jyx2-3d/scenes/${key}/1000_daditu`;
     const target = path.join(publicDir, url + '.terrain-v1.bin');

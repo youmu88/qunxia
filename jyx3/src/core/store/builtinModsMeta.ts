@@ -1,13 +1,14 @@
 import { t } from '../i18n';
 import type { ModCategory } from './modSourceSchema';
 
-export type BuiltinModKey = 'sample' | 'roguelike' | 'jyx2';
+export type BuiltinModKey = 'sample' | 'roguelike' | 'jyx2' | 'jy_ry';
 
 export const DEFAULT_BUILD_MOD_KEYS: readonly BuiltinModKey[] = ['sample'];
 export const ALL_BUILTIN_MOD_KEYS: readonly BuiltinModKey[] = [
   'sample',
   'roguelike',
   'jyx2',
+  'jy_ry',
 ];
 
 export interface BuiltinModDescriptor {
@@ -78,6 +79,30 @@ export const BUILTIN_MOD_DESCRIPTORS: Record<BuiltinModKey, BuiltinModDescriptor
     tags: ['3D复刻版', '河洛工作室', '开放江湖', '14天书'],
     jsonFile: 'jyx2.json',
     coverUrl: '/assets/jyx2/ui/jyx2-banner.png',
+    featured: true,
+  },
+  jy_ry: {
+    key: 'jy_ry',
+    id: 'jy_ry',
+    slug: 'jy_ry',
+    aliases: [
+      'jy_ry',
+      'jy-ry',
+      'shijiufanghualu',
+      'shijiu',
+      '诗酒芳华录',
+      '诗酒群芳录',
+      '群侠传·诗酒芳华录',
+    ],
+    name: '群侠传·诗酒芳华录',
+    subtitle: 'Steam 创意工坊 · 逍遥原作 · 侠义霸三线多周目',
+    description:
+      '《群侠传，启动！》创意工坊人气模组（工坊物品 2962729276，订阅 2.3 万+）。原作逍遥，版本 V040.02；由 jynew 团队整包移植为 2.0 纯 TypeScript：1,527 段剧情事件、105 处 xLua hotfix、11 个新场景，侠 / 义 / 霸三条主线、每线五女主可选、多周目继承。',
+    author: '逍遥（原作）· jynew 社区移植',
+    version: 'V040.02',
+    category: 'wuxia',
+    tags: ['创意工坊', '诗酒芳华录', '三线多周目', '开放江湖'],
+    jsonFile: 'jy_ry.json',
     featured: true,
   },
 };

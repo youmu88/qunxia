@@ -72,6 +72,7 @@ function verifyOptimizedDistAssets(distDir: string): string[] {
     path.join(distDir, 'mods', 'sample.json'),
     path.join(distDir, 'mods', 'roguelike.json'),
     path.join(distDir, 'mods', 'jyx2.json'),
+    path.join(distDir, 'mods', 'jy_ry.json'),
   ];
   for (const p of requiredPaths) {
     if (!fs.existsSync(p)) {
@@ -86,6 +87,7 @@ function verifyOptimizedDistAssets(distDir: string): string[] {
     'mods/sample.json',
     'mods/roguelike.json',
     'mods/jyx2.json',
+    'mods/jy_ry.json',
   ];
   return archiveTargets;
 }
@@ -143,7 +145,7 @@ async function main(): Promise<void> {
     archiveName,
     archiveSizeBytes: stat.size,
     archiveSha256: sha256,
-    mods: ['sample', 'roguelike', 'jyx2'],
+    mods: ['sample', 'roguelike', 'jyx2', 'jy_ry'],
     contents: archiveTargets,
   };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
