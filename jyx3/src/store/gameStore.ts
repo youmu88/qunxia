@@ -37,8 +37,10 @@ import {
   retreatBattle,
   revertMove,
   type BattleState,
+  type BattleUnit,
   type GridCoord,
 } from '../core/battle/battleEngine';
+import { pruneBuffTurns, setBuffDefSource } from '../core/battle/battleBuffs';
 import { runEventGraph, type EventRuntimeBridge } from '../core/events/eventRunner';
 import { toLuaArray, type BattleExtraUnitSpec, type BattlePartySelectConfig } from '../core/extensions/coreHookTypes';
 import type {
@@ -651,6 +653,47 @@ function endStorySession(): void {
   for (const finish of pendingCmds) finish();
 }
 
+/**
+ * Story updates applied since the browser last ran a macrotask. A script that awaits a long
+ * run of synchronous host calls (JYX2 光明顶 event 82 does ~240 `await ctx.modifyEvent(...)`)
+ * only ever waits on microtasks, so React never gets to run the Default-priority render its
+ * effects scheduled. React 19 counts every Sync commit that leaves such an update pending as a
+ * nested update and throws "Maximum update depth exceeded" (#185) after 50 of them, which
+ * aborted the script before it disabled its auto trigger and replayed the whole battle.
+ */
+let storyUpdatesSinceMacrotask = 0;
+let storyMacrotaskResetPending = false;
+/** Well below React's limit of 50 nested updates. */
+const STORY_UPDATES_BEFORE_YIELD = 20;
+
+function queueMacrotask(cb: () => void): void {
+  if (typeof MessageChannel !== 'undefined') {
+    // Same task source React's scheduler posts to, so its pending render runs first.
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      ch.port1.close();
+      cb();
+    };
+    ch.port2.postMessage(null);
+  } else {
+    setTimeout(cb, 0);
+  }
+}
+
+/** Counts one story update; returns a promise to await once too many ran without a macrotask. */
+export function yieldStoryIfBusy(): Promise<void> | undefined {
+  storyUpdatesSinceMacrotask++;
+  if (!storyMacrotaskResetPending) {
+    storyMacrotaskResetPending = true;
+    queueMacrotask(() => {
+      storyMacrotaskResetPending = false;
+      storyUpdatesSinceMacrotask = 0;
+    });
+  }
+  if (storyUpdatesSinceMacrotask < STORY_UPDATES_BEFORE_YIELD) return undefined;
+  return new Promise<void>((resolve) => queueMacrotask(resolve));
+}
+
 /** Store setter that becomes a no-op once the session it was created in has ended. */
 function createSessionSet(epoch: number): typeof useGameStore.setState {
   return ((partial: Parameters<typeof useGameStore.setState>[0]) => {
@@ -952,7 +995,7 @@ function createModExtensionHostAdapter(
             buffs[bid] = stacks;
             result = stacks;
           }
-          return { ...u, buffs: Object.keys(buffs).length > 0 ? buffs : undefined };
+          return withUnitBuffs(u, buffs);
         });
         return { battle: { ...s.battle, units } };
       });
@@ -973,7 +1016,7 @@ function createModExtensionHostAdapter(
             buffs[bid] = next;
             result = next;
           }
-          return { ...u, buffs: Object.keys(buffs).length > 0 ? buffs : undefined };
+          return withUnitBuffs(u, buffs);
         });
         return { battle: { ...s.battle, units } };
       });
@@ -986,7 +1029,7 @@ function createModExtensionHostAdapter(
           if (u.unitId !== uid || !u.buffs) return u;
           const buffs = { ...u.buffs };
           delete buffs[bid];
-          return { ...u, buffs: Object.keys(buffs).length > 0 ? buffs : undefined };
+          return withUnitBuffs(u, buffs);
         });
         return { battle: { ...s.battle, units } };
       });
@@ -996,15 +1039,33 @@ function createModExtensionHostAdapter(
         if (!s.battle) return s;
         const units = s.battle.units.map((u) => {
           if (u.unitId !== uid || !u.buffs) return u;
-          if (!prefix) return { ...u, buffs: undefined };
+          if (!prefix) return withUnitBuffs(u, {});
           const buffs: Record<string, number> = {};
           for (const [k, v] of Object.entries(u.buffs)) {
             if (!k.startsWith(prefix)) buffs[k] = v;
           }
-          return { ...u, buffs: Object.keys(buffs).length > 0 ? buffs : undefined };
+          return withUnitBuffs(u, buffs);
         });
         return { battle: { ...s.battle, units } };
       });
+    },
+    editBattleUnit: (uid, edit) => {
+      let result: ReturnType<typeof edit> | undefined;
+      set((s) => {
+        if (!s.battle) return s;
+        const units = s.battle.units.map((u) => {
+          if (u.unitId !== uid) return u;
+          const copy: BattleUnit = {
+            ...u,
+            ...(u.buffs ? { buffs: { ...u.buffs } } : {}),
+            ...(u.buffTurns ? { buffTurns: { ...u.buffTurns } } : {}),
+          };
+          result = edit(copy);
+          return copy;
+        });
+        return { battle: { ...s.battle, units } };
+      });
+      return result;
     },
     getUnitTag: (uid, key) =>
       get().battle?.units.find((u) => u.unitId === uid)?.tags?.[key],
@@ -1446,9 +1507,10 @@ function findSceneEventDefaults(
   const chest = scene?.chests.find((c) => c.eventIndex === eventIndex);
   const trigger = scene?.triggers.find((t) => t.eventIndex === eventIndex);
   return {
-    interactive: npc?.eventId ?? chest?.eventId ?? trigger?.eventId ?? '-1',
+    interactive: npc?.eventId ?? chest?.eventId ?? '-1',
     useItem: npc?.useItemEventId ?? chest?.useItemEventId ?? '-1',
-    enter: npc?.enterEventId ?? chest?.enterEventId ?? '-1',
+    // A scene trigger's eventId is its enter event (it fires as `ov.enterEventId ?? trig.eventId`).
+    enter: npc?.enterEventId ?? chest?.enterEventId ?? trigger?.eventId ?? '-1',
   };
 }
 
@@ -2915,6 +2977,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             battleSceneGltfUrl: arena.battleSceneGltfUrl,
             battleSceneMetaUrl: arena.battleSceneMetaUrl,
             shadowOnlyNodePaths: arena.shadowOnlyNodePaths,
+            ...((cfg.fixedCamera ?? arena.fixedCamera) ? { fixedCamera: true } : {}),
             bgmId: String(cfg.music ?? arena.bgmId ?? 22),
             canRetreat: cfg.canRetreat ?? false,
             maxPartySize: Math.max(1, Math.min(30, Math.round(cfg.maxPartySize ?? getModRules().maxBattlePartySize))),
@@ -3179,22 +3242,23 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
                 }
               }
             }
-            const extraRaw = nextFlags[npcExtraKey];
-            if (typeof extraRaw === 'string' && extraRaw) {
-              try {
-                const extras = JSON.parse(extraRaw) as Array<{ itemId: string; count: number }>;
-                for (const entry of extras) {
-                  if (entry.count > 0) {
-                    nextInv = addInventoryItem(nextInv, entry.itemId, entry.count);
-                  }
-                }
-              } catch {
-                // ignore malformed stored array
-              }
-              delete nextFlags[npcExtraKey];
-            }
             nextFlags[joinedKey] = true;
           }
+          // Items given to the role while away (`NPCAddItem`): JYX2 hands role.Items over on every join.
+          const extraRaw = nextFlags[npcExtraKey];
+          if (typeof extraRaw === 'string' && extraRaw) {
+            try {
+              const extras = JSON.parse(extraRaw) as Array<{ itemId: string; count: number }>;
+              for (const entry of extras) {
+                if (entry.count > 0) {
+                  nextInv = addInventoryItem(nextInv, entry.itemId, entry.count);
+                }
+              }
+            } catch {
+              // ignore malformed stored array
+            }
+          }
+          delete nextFlags[npcExtraKey];
           set({
             runtime: {
               ...runtime,
@@ -3215,13 +3279,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           set((s) => {
             if (!s.runtime) return s;
             const leaving = s.runtime.party.find((p) => p.characterId === sid);
-            const nextAll = leaving
-              ? { ...s.runtime.allRoles, [sid]: { ...leaving } }
-              : s.runtime.allRoles;
+            const out = leaving ? unequipForLeave(leaving, s.runtime.itemOwners) : null;
+            const nextAll = out ? { ...s.runtime.allRoles, [sid]: out.role } : s.runtime.allRoles;
             return {
               runtime: {
                 ...s.runtime,
                 allRoles: nextAll,
+                itemOwners: out?.owners ?? s.runtime.itemOwners,
                 party: s.runtime.party.filter((p) => p.characterId !== sid),
               },
             };
@@ -3254,13 +3318,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           set((s) => {
             if (!s.runtime) return s;
             const nextAll = { ...s.runtime.allRoles };
+            let owners = s.runtime.itemOwners;
             for (const m of s.runtime.party.slice(1)) {
-              nextAll[m.characterId] = { ...m };
+              const out = unequipForLeave(m, owners);
+              nextAll[m.characterId] = out.role;
+              owners = out.owners;
             }
             return {
               runtime: {
                 ...s.runtime,
                 allRoles: nextAll,
+                itemOwners: owners,
                 party: s.runtime.party.slice(0, 1),
               },
             };
@@ -3772,6 +3840,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
               },
             };
           });
+          return yieldStoryIfBusy();
         },
         judgeScenePic: (sc, evIdx, pic) => {
           const rt = get().runtime;
@@ -4586,8 +4655,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
     }
 
+    // Owners follow the role's slots: an item unequipped or replaced here no longer has this holder.
+    for (const slot of ['weaponId', 'armorId', 'xiulianItemId'] as const) {
+      const prevId = role[slot];
+      if (prevId && prevId !== res.role[slot] && nextOwners[prevId] === role.characterId) {
+        delete nextOwners[prevId];
+      }
+    }
     if (ownerBound) {
-      nextOwners[itemId] = role.characterId;
+      const holds = [res.role.weaponId, res.role.armorId, res.role.xiulianItemId].includes(itemId);
+      if (holds) nextOwners[itemId] = role.characterId;
+      else if (nextOwners[itemId] === role.characterId) delete nextOwners[itemId];
     }
 
     nextParty = nextParty.map((r, idx) => (idx === roleIndex ? res.role : r));
@@ -4631,9 +4709,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return;
     }
     audioEngine.playSfx('heal');
-    const nextParty = runtime.party.map((r, idx) =>
-      idx === healerIdx ? res.healer : idx === targetIdx ? res.target : r
-    );
+    const nextParty = runtime.party.map((r, idx) => supportResultFor(idx, healerIdx, targetIdx, res) ?? r);
     set({ runtime: { ...runtime, party: nextParty } });
     pushToast(res.message, 'success');
   },
@@ -4650,9 +4726,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return;
     }
     audioEngine.playSfx('heal');
-    const nextParty = runtime.party.map((r, idx) =>
-      idx === healerIdx ? res.healer : idx === targetIdx ? res.target : r
-    );
+    const nextParty = runtime.party.map((r, idx) => supportResultFor(idx, healerIdx, targetIdx, res) ?? r);
     set({ runtime: { ...runtime, party: nextParty } });
     pushToast(res.message, 'success');
   },
@@ -4712,10 +4786,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       await get().runEventById(`lua:${def.leaveEventId}`);
       return;
     }
+    const out = unequipForLeave(member, runtime.itemOwners);
     set({
       runtime: {
         ...runtime,
-        allRoles: { ...runtime.allRoles, [member.characterId]: { ...member } },
+        allRoles: { ...runtime.allRoles, [member.characterId]: out.role },
+        itemOwners: out.owners,
         party: runtime.party.filter((_, idx) => idx !== roleIdx),
       },
     });
@@ -5024,7 +5100,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         sceneObjectStates: save.sceneObjectStates ?? {},
         sceneRoleAnimations: save.sceneRoleAnimations ?? {},
         shopBoughtCounts: save.shopBoughtCounts ?? {},
-        itemOwners: save.itemOwners ?? {},
+        // Only holders who still wear the item count (older saves kept holders of unequipped / departed roles).
+        itemOwners: Object.fromEntries(
+          Object.entries(save.itemOwners ?? {}).filter(([itemId, ownerId]) =>
+            save.party.some(
+              (p) => p.characterId === ownerId && [p.weaponId, p.armorId, p.xiulianItemId].includes(itemId)
+            )
+          )
+        ),
         leaveMusicOverride: save.leaveMusicOverride ?? {},
         worldBoat: save.worldBoat,
         startDateIso: save.startDateIso ?? save.savedAt,
@@ -5391,7 +5474,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   performBattleUsePoison: (targetPos) => {
-    const { battle, battleUi, battleSpeed, pushToast, modExtensionRuntime: hooks } = get();
+    const { battle, activeMod, battleUi, battleSpeed, pushToast, modExtensionRuntime: hooks } = get();
     if (!battle || battle.status !== 'ongoing' || battleUi.mode === 'animating') return;
     const active = getActiveUnit(battle);
     if (!active || active.team !== 'player' || active.hasActed) return;
@@ -5412,6 +5495,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pendingVfx: res.castVfx
         ? {
             style: res.castVfx.style,
+            ...supportActionSkillVfx(activeMod, 'use_poison'),
             skillName: res.castVfx.skillName ?? tr('施毒'),
             category: 'poison',
             weaponCode: 0,
@@ -5450,6 +5534,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pendingVfx: res.castVfx
         ? {
             style: res.castVfx.style,
+            ...supportActionSkillVfx(activeMod, 'heal'),
             skillName: res.castVfx.skillName ?? tr('医疗'),
             category: 'heal',
             weaponCode: 0,
@@ -5467,7 +5552,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   performBattleDepoison: (targetPos) => {
-    const { battle, battleUi, battleSpeed, pushToast, modExtensionRuntime: hooks } = get();
+    const { battle, activeMod, battleUi, battleSpeed, pushToast, modExtensionRuntime: hooks } = get();
     if (!battle || battle.status !== 'ongoing' || battleUi.mode === 'animating') return;
     const active = getActiveUnit(battle);
     if (!active || active.team !== 'player' || active.hasActed) return;
@@ -5488,6 +5573,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       pendingVfx: res.castVfx
         ? {
             style: res.castVfx.style,
+            ...supportActionSkillVfx(activeMod, 'depoison'),
             skillName: res.castVfx.skillName ?? tr('解毒'),
             category: 'heal',
             weaponCode: 0,
@@ -5569,6 +5655,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 // The engine reads per-model overrides (borrowed motion rigs, re-skins) of whichever MOD is active.
 setModelProfileSource(() => useGameStore.getState().activeMod?.modelProfiles);
 setModWeaponCatalogSource(() => useGameStore.getState().activeMod?.weaponCatalog);
+// Battle buff definitions (`data/buffs.json`) follow the active MOD.
+setBuffDefSource(() => useGameStore.getState().activeMod?.buffs);
 // Engine limits (skill level, team size, attribute caps) follow the active MOD's `rules`.
 // A save may override them per difficulty / NG+ through `sdk.state.setRules`.
 {
@@ -5586,6 +5674,69 @@ setModWeaponCatalogSource(() => useGameStore.getState().activeMod?.weaponCatalog
     }
     return merged;
   });
+}
+
+/**
+ * JYX2 casts 医疗 / 解毒 / 用毒 as the built-in skills 95 / 94 / 93 (`SkillCastInstance.cs`), each with
+ * its own motion (e.g. PingyizhiCure) and hit effect. Pass that skill so the renderer plays its sampled
+ * motion instead of the generic `use_item` (potion) clip; MODs without these ids keep the old look.
+ */
+/**
+ * The party slot after an out-of-battle heal / detox. When the healer treats themself, the result is
+ * the treated role with the healer's stamina cost; otherwise each slot takes its own side.
+ */
+function supportResultFor(
+  idx: number,
+  healerIdx: number,
+  targetIdx: number,
+  res: { healer: RoleInstance; target: RoleInstance }
+): RoleInstance | undefined {
+  if (idx === healerIdx && idx === targetIdx) return { ...res.target, tili: res.healer.tili };
+  if (idx === healerIdx) return res.healer;
+  if (idx === targetIdx) return res.target;
+  return undefined;
+}
+
+/**
+ * A member leaving the party takes off what they wear and frees it for others (JYX2
+ * `GameRuntimeData.LeaveTeam`: unequip all, clear ItemUser).
+ */
+function unequipForLeave(
+  role: RoleInstance,
+  owners: Record<string, string>
+): { role: RoleInstance; owners: Record<string, string> } {
+  const next = { ...owners };
+  for (const id of [role.weaponId, role.armorId, role.xiulianItemId]) {
+    if (id && next[id] === role.characterId) delete next[id];
+  }
+  return {
+    role: { ...role, weaponId: undefined, armorId: undefined, xiulianItemId: undefined, expForItem: 0 },
+    owners: next,
+  };
+}
+
+/** A unit with new buff stacks; countdowns of buffs it no longer holds are dropped. */
+function withUnitBuffs(u: BattleUnit, buffs: Record<string, number>): BattleUnit {
+  const next: BattleUnit = { ...u, buffs: Object.keys(buffs).length > 0 ? buffs : undefined };
+  if (next.buffTurns) pruneBuffTurns(next);
+  return next;
+}
+
+const SUPPORT_ACTION_SKILL_IDS = { heal: '95', depoison: '94', use_poison: '93' } as const;
+
+function supportActionSkillVfx(
+  mod: ModPackage,
+  action: keyof typeof SUPPORT_ACTION_SKILL_IDS
+): Partial<PendingVfxPayload> {
+  const skill = mod.skills.find((sk) => String(sk.id) === SUPPORT_ACTION_SKILL_IDS[action]);
+  if (!skill) return {};
+  return {
+    skillId: skill.id,
+    vfxConfig: skill.vfxConfig,
+    castVfx: skill.castVfx,
+    blockVfx: skill.blockVfx,
+    blockVfxAdd: skill.blockVfxAdd,
+  };
 }
 
 function playSkillAudio(
@@ -6079,6 +6230,7 @@ function runAITurnForUnit(
           pendingVfx: healRes.castVfx
             ? {
                 style: healRes.castVfx.style,
+            ...supportActionSkillVfx(activeMod, 'heal'),
                 skillName: tr('医疗'),
                 category: 'heal',
                 weaponCode: 0,
@@ -6109,6 +6261,7 @@ function runAITurnForUnit(
           pendingVfx: depRes.castVfx
             ? {
                 style: depRes.castVfx.style,
+            ...supportActionSkillVfx(activeMod, 'depoison'),
                 skillName: tr('解毒'),
                 category: 'heal',
                 weaponCode: 0,
@@ -6139,6 +6292,7 @@ function runAITurnForUnit(
           pendingVfx: psnRes.castVfx
             ? {
                 style: psnRes.castVfx.style,
+            ...supportActionSkillVfx(activeMod, 'use_poison'),
                 skillName: tr('施毒'),
                 category: 'poison',
                 weaponCode: 0,
