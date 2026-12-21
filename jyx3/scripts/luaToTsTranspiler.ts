@@ -1017,7 +1017,14 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
   // Fallback: deterministic basic-block state machine (for genuine backward loops / overlapping DAGs)
   // Hoist `localDecl` that appear before the first label above the switch so all blocks can read them!
   const preambleLines: string[] = [];
+  const preambleNames = new Set<string>();
+  const localDeclCounts = new Map<string, number>();
+  for (const n of normIr) {
+    if (n.kind === 'localDecl') localDeclCounts.set(n.name, (localDeclCounts.get(n.name) ?? 0) + 1);
+  }
   for (const v of hoistedVars) {
+    if (preambleNames.has(v)) continue;
+    preambleNames.add(v);
     preambleLines.push(`  let ${v}: number = 0;`);
   }
 
@@ -1053,11 +1060,20 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
       continue;
     }
     if (n.kind === 'localDecl' && !seenFirstLabel && currentBlock.id === 0 && currentBlock.lines.length === 0) {
-      preambleLines.push(`  const ${n.name} = ${n.expr};`);
+      if (!preambleNames.has(n.name)) {
+        preambleNames.add(n.name);
+        const kw = (localDeclCounts.get(n.name) ?? 0) > 1 ? 'let' : 'const';
+        preambleLines.push(`  ${kw} ${n.name} = ${n.expr};`);
+      } else {
+        currentBlock.lines.push(`${n.name} = ${n.expr};`);
+      }
       continue;
     }
     if (n.kind === 'localDecl') {
-      preambleLines.push(`  let ${n.name}: any;`);
+      if (!preambleNames.has(n.name)) {
+        preambleNames.add(n.name);
+        preambleLines.push(`  let ${n.name}: any;`);
+      }
       currentBlock.lines.push(`${n.name} = ${n.expr};`);
     } else if (n.kind === 'assign') {
       currentBlock.lines.push(`${n.name} = ${n.expr};`);

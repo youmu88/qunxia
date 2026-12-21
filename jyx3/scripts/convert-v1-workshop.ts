@@ -255,7 +255,7 @@ async function main(): Promise<void> {
       luaDir: path.join(srcDir, 'lua'),
       luaFilePattern: /^ka\d+\.lua$/i,
       sceneDir: sceneDir || path.join(outDir, '__no_scenes__'),
-      sceneUrlPrefix: 'assets/scenes/',
+      sceneUrlPrefix: '/assets/jyx2-3d/scenes/jyx2/',
       skipScriptTranspile: true,
     },
   });

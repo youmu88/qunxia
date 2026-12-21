@@ -150,9 +150,11 @@ export function pruneRulesFor(
     );
   }
 
-  // 4. JYX2 scenes: drop everything if neither jyx2 nor roguelike is selected;
-  //    with only roguelike, keep the `Jyx2Battle_*` battle arenas it fights in.
-  if (!kept.has('jyx2')) {
+  // 4. JYX2 scenes & title UI: the `scenes/jyx2` pool is *shared*, not jyx2-exclusive —
+  //    `jy_ry` points all 85 of its `sceneGltfUrl`s (and `ui/jyx2-bg.png`) into it, so the
+  //    pool may only be dropped when *both* consumers are absent. With only roguelike
+  //    selected, keep the `Jyx2Battle_*` battle arenas it fights in.
+  if (!kept.has('jyx2') && !kept.has('jy_ry')) {
     rules.push(
       { kind: 'file', rel: 'assets/jyx2/ui/jyx2-bg.png' },
       { kind: 'file', rel: 'assets/jyx2/ui/jyx2-banner.png' },
