@@ -4,6 +4,7 @@ import { bindGameViewport, gameDelta, viewportTurn } from '../../../engine/core/
 import { neutral, stick, type Command, type Point } from '../../../core/navigation/controller';
 import { attachKeyboard } from './navigation';
 import { useControls } from './controlStore';
+import { useGameStore } from '../../../store/gameStore';
 import { startControls } from './runtime';
 import { t } from '../../../core/i18n';
 import { useLocale } from '../../common/useI18n';
@@ -138,16 +139,26 @@ function PadKeyboard({ field, close }: { field: Input; close: () => void }) {
 export function GameControls() {
   useLocale();
   const [field, setField] = useState<Input | null>(null);
+  const appMode = useGameStore((s) => s.appMode);
   useLayoutEffect(() => {
-    const resetViewport = bindGameViewport();
     attachKeyboard(setField);
     const stop = startControls();
     return () => {
       attachKeyboard(undefined);
       stop();
-      resetViewport();
     };
   }, []);
+  // The quarter-turn landscape viewport belongs to the game, not to the pages wrapped
+  // around it. Rebind on every appMode change so the store / workshop / boot screens
+  // stay upright on a portrait phone; bindGameViewport writes 'normal' for them, which
+  // keeps the container context alive instead of dropping the attribute.
+  useLayoutEffect(() => {
+    const gameView = () => {
+      const mode = useGameStore.getState().appMode;
+      return mode === 'playing' || mode === 'title';
+    };
+    return bindGameViewport(gameView);
+  }, [appMode]);
   return field ? <PadKeyboard field={field} close={() => setField(null)} /> : null;
 }
 

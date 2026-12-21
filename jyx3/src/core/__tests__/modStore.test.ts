@@ -58,8 +58,8 @@ describe('MOD Store & Multi-Source System', () => {
       'roguelike',
       'jyx2',
     ]);
-    expect(ALL_BUILTIN_MOD_KEYS).toEqual(['sample', 'roguelike', 'jyx2']);
-    expect(parseSelectedModKeys('all')).toEqual(['sample', 'roguelike', 'jyx2']);
+    expect(ALL_BUILTIN_MOD_KEYS).toEqual(['sample', 'roguelike', 'jyx2', 'jy_ry']);
+    expect(parseSelectedModKeys('all')).toEqual(['sample', 'roguelike', 'jyx2', 'jy_ry']);
     expect(() => parseSelectedModKeys('sample,nonexistent_mod')).toThrow(/未知 MOD 标识/);
   });
 

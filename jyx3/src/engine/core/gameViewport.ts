@@ -20,8 +20,13 @@ export function canvasFraction(r: DOMRect, x: number, y: number): Point {
   return sideways ? { x: v, y: 1 - u } : { x: u, y: v };
 }
 
-/** A single landscape viewport for phones, including browsers that refuse orientation locks. */
-export function bindGameViewport() {
+/**
+ * A single landscape viewport for phones, including browsers that refuse orientation
+ * locks. `gameView` reports whether the game itself is on screen; callers that wrap the
+ * game in reading pages (store, workshop, boot) pass it so those pages stay upright.
+ * Omit it to keep the historic "landscape whenever the phone is portrait" behaviour.
+ */
+export function bindGameViewport(gameView?: () => boolean) {
   const html = document.documentElement;
   const mobileAgent = /iPhone|Mobile/i.test(navigator.userAgent);
   const phone =
@@ -30,7 +35,10 @@ export function bindGameViewport() {
       (matchMedia('(pointer: coarse)').matches && Math.min(innerWidth, innerHeight) <= 650));
   const narrow = matchMedia('(orientation: portrait)');
   function update() {
-    const next = phone && narrow.matches;
+    // Reading pages must not be quarter-turned. Writing 'normal' instead of removing the
+    // attribute keeps the `container: game` context that ink.css keys off, so the store
+    // typography does not silently fall back to a viewport basis.
+    const next = phone && narrow.matches && (gameView ? gameView() : true);
     const layout = next ? 'sideways' : 'normal';
     if (html.dataset.gameLayout !== layout) html.dataset.gameLayout = layout;
     if (sideways === next) return;
@@ -43,6 +51,7 @@ export function bindGameViewport() {
   let locked = false;
   const lock = async () => {
     if (!phone || !orientation?.lock) return;
+    if (gameView && !gameView()) return;
     try {
       await orientation.lock('landscape');
       locked = true;
