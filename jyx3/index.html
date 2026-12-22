@@ -12,6 +12,28 @@
   </head>
   <body style="background-color:#000" class="bg-black text-stone-100 antialiased selection:bg-amber-500/30 selection:text-amber-100">
     <div id="root"></div>
+    <script>
+      // 发版切换窗口内入口脚本可能拿到已下线的哈希（404）：自动刷新一次自愈，避免停在白屏。
+      // 20 秒内只刷新一次（与 main.tsx 的 vite:preloadError 处理共用标记），防止死循环。
+      window.addEventListener(
+        'error',
+        function (e) {
+          var el = e && e.target;
+          if (!el || el.tagName !== 'SCRIPT' || !el.src) return;
+          try {
+            var last = Number(sessionStorage.getItem('jyx3.chunkReloadAt') || 0);
+            if (Date.now() - last < 20000) return;
+            sessionStorage.setItem('jyx3.chunkReloadAt', String(Date.now()));
+          } catch (_) {
+            /* 无 sessionStorage 时也刷新一次 */
+          }
+          setTimeout(function () {
+            location.reload();
+          }, 200);
+        },
+        true
+      );
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
