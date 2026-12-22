@@ -298,6 +298,12 @@ export interface StoryBridgeHost {
   movePlayer?: (targetName: string, parentPath?: string, targetObj?: string) => void;
   switchRoleAnimation?: (rolePath: string, animPath: string, scene?: string) => void;
   tryDynamicBattle?: (cfg: DynamicBattleConfig) => Promise<BattleOutcome>;
+  /** V1 `GLOBAL_USEING_ITEM_ROLE_ID`: the role an item's afterScrpit script applies to. */
+  currentUseItemRoleId?: string;
+  /** Live runtime role (party / stored / fresh instance) for Lua compat `GetRole(id)`. */
+  getRoleRuntime?: (roleId: number) => RoleInstance | null;
+  /** Writes one field of the live runtime role (used by the Lua compat role proxy). */
+  setRoleRuntimeField?: (roleId: number, field: string, value: unknown) => void;
   getRoleConfig?: (roleId: number) => {
     id: number;
     name: string;

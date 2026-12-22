@@ -89,6 +89,8 @@ export interface StoryContext {
   readonly sceneId: string;
   readonly eventIndex: number;
   readonly useItemId?: string;
+  /** V1 `GLOBAL_USEING_ITEM_ROLE_ID`: the role the item's afterScrpit script applies to. */
+  readonly useItemRoleId?: string;
 
   /** Inclusive integer random in `[min, max]` (1:1 parity with Lua `math.random(min, max)`). */
   randomInt: (min: number, max?: number) => number;
@@ -283,6 +285,10 @@ export interface StoryContext {
 
   // Config lookups (replacing Jyx2.ConfigMgr & GameRuntimeData:GetRole)
   getRoleConfig?: (roleId: number) => RoleConfigSummary | null;
+  /** Live runtime role (party / stored / fresh instance) for the Lua compat role proxy. */
+  getRoleRuntime?: (roleId: number) => RoleInstance | null;
+  /** Writes one field of the live runtime role (used by the Lua compat role proxy). */
+  setRoleRuntimeField?: (roleId: number, field: string, value: unknown) => void;
   getItemName: (itemId: number) => string;
 
   // Scene API namespace (1:1 parity with `scene_api.*`)
@@ -408,6 +414,9 @@ export function createStoryContext(
     },
     get useItemId() {
       return host.currentUseItemId;
+    },
+    get useItemRoleId() {
+      return host.currentUseItemRoleId;
     },
     randomInt,
     imbalancedRandomInt,
@@ -695,6 +704,8 @@ export function createStoryContext(
     checkEventCount: (sc, evIdx, targetEv) => host.checkEventCount(sc, evIdx, targetEv),
 
     getRoleConfig: host.getRoleConfig,
+    getRoleRuntime: (roleId) => host.getRoleRuntime?.(roleId) ?? null,
+    setRoleRuntimeField: (roleId, field, value) => host.setRoleRuntimeField?.(roleId, field, value),
     getItemName: (itemId) => host.getItemName?.(itemId) ?? t('物品{itemId}', { itemId }),
     sceneApi,
     callApi: async <T = unknown>(name: string, ...args: unknown[]): Promise<T> => {

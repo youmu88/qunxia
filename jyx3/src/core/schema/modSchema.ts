@@ -165,7 +165,12 @@ export const ItemDefSchema = z.object({
   teachesSkillId: z.string().optional(),
   onlySuitableRoleId: z.string().optional(),
   needCastration: z.boolean().optional(),
-  needMpType: z.enum(['yin', 'yang', 'harmony']).optional(),
+  // V1 `NeedMPType`: 0 阴(允许阴/调和), 1 阳(允许阳/调和), 3 纯阴, 4 纯阳, 5 调和(仅调和); 2/undefined = 无要求
+  needMpType: z.enum(['yin', 'yang', 'harmony', 'pureYin', 'pureYang']).optional(),
+  /** V1 `ChangeMPType`: 2 = 变为调和, 99 = 阴/阳随机. */
+  changeMpType: z.number().int().optional(),
+  /** V1 `ChangePoisonLevel` positive side: poison added to the role when the item is used. */
+  poisonGain: z.number().int().optional(),
   conditions: z.record(z.string(), z.number()).optional(),
   makeItems: z.array(CharacterItemEntrySchema).optional(),
   needMaterialId: z.string().optional(),

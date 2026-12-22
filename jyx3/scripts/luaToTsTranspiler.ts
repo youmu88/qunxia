@@ -945,6 +945,37 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
         }
         return node;
       });
+      // Collapsing a jump to an exit label leaves the label's own body (`::L:: return; goto E`)
+      // orphaned in place — drop it, or the unconditional `return` cuts the rest of the block off.
+      const orphan = new Set<number>();
+      for (let idx = 0; idx < normIr.length; idx++) {
+        const node = normIr[idx];
+        if (node.kind !== 'label' || !exitLabels.has(node.name)) continue;
+        orphan.add(idx);
+        let j = idx + 1;
+        while (j < normIr.length) {
+          const n2 = normIr[j];
+          if (n2.kind === 'label' && exitLabels.has(n2.name)) {
+            orphan.add(j);
+            j++;
+            continue;
+          }
+          if (n2.kind === 'return') {
+            orphan.add(j);
+            j++;
+            continue;
+          }
+          if (n2.kind === 'goto') {
+            orphan.add(j);
+            j++;
+          }
+          break;
+        }
+      }
+      if (orphan.size > 0) {
+        normIr = normIr.filter((_, idx) => !orphan.has(idx));
+        changed = true;
+      }
     }
     const referenced = new Set<string>();
     for (const node of normIr) {
@@ -1244,14 +1275,14 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
       currentBlock.terminated = true;
     } else if (n.kind === 'goto') {
       const targetId = labelToId.get(n.target);
-      if (targetId !== undefined) {
+      if (targetId !== undefined && !currentBlock.terminated) {
         currentBlock.lines.push(`__pc = ${targetId}; break;`);
         currentBlock.terminated = true;
       }
     } else if (n.kind === 'ifGoto') {
       const targetId = labelToId.get(n.target);
       const condTs = translateExpr(n.cond, zeroBasedArrays);
-      if (targetId !== undefined) {
+      if (targetId !== undefined && !currentBlock.terminated) {
         currentBlock.lines.push(`if (${condTs}) { __pc = ${targetId}; break; }`);
       }
     } else if (n.kind === 'stmt') {

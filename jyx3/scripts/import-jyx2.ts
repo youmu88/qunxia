@@ -382,7 +382,7 @@ async function loadLuaTables(configDir: string): Promise<Record<string, unknown[
           "ConditionMp","ConditionAttack","ConditionQinggong","ConditionPoison","ConditionHeal",
           "ConditionDePoison","ConditionQuanzhang","ConditionYujian","ConditionShuadao",
           "ConditionQimen","ConditionAnqi","ConditionIQ","NeedExp","NeedCastration",
-          "GenerateItemNeedExp","GenerateItemNeedCost","GenerateItems"
+          "GenerateItemNeedExp","GenerateItemNeedCost","GenerateItems","afterScrpit"
         },
         Map = { "Id","Name","MapScene","TransportToMap","InMusic","OutMusic","EnterCondition","Tags" },
         Battle = { "Id","Name","MapScene","Exp","Music","TeamMates","AutoTeamMates","Enemies" },
@@ -1265,8 +1265,21 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       .map((p) => ({ itemId: String(p[0]), count: Math.max(1, Number(p[1] ?? 1)) }));
 
     const needMpRaw = Number(it.NeedMPType ?? 2);
-    const needMpType = needMpRaw === 0 ? 'yin' : needMpRaw === 1 ? 'yang' : undefined;
+    const needMpType =
+      needMpRaw === 0
+        ? ('yin' as const)
+        : needMpRaw === 1
+          ? ('yang' as const)
+          : needMpRaw === 3
+            ? ('pureYin' as const)
+            : needMpRaw === 4
+              ? ('pureYang' as const)
+              : needMpRaw === 5
+                ? ('harmony' as const)
+                : undefined;
     const onlyRoleRaw = Number(it.OnlySuitableRole ?? -1);
+    const afterScriptRaw = Number(it.afterScrpit ?? 0);
+    const changeMpRaw = Number(it.ChangeMPType ?? 0);
 
     return {
       id: String(idNum),
@@ -1285,6 +1298,7 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       tiliRestore: Math.max(0, Number(it.AddTili ?? 0)),
       hurtRestore: Math.max(0, Math.round(Number(it.AddHp ?? 0) / 8)),
       poisonRestore: Math.max(0, -Number(it.ChangePoisonLevel ?? 0)),
+      poisonGain: Math.max(0, Number(it.ChangePoisonLevel ?? 0)),
       poisonAttack: Math.max(0, Number(it.AttackPoison ?? 0)),
       healGain: Number(it.Heal ?? 0),
       usePoisonGain: Number(it.UsePoison ?? 0),
@@ -1302,6 +1316,8 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       onlySuitableRoleId: onlyRoleRaw >= 0 ? String(onlyRoleRaw) : undefined,
       needCastration: Number(it.NeedCastration ?? 0) === 1 || undefined,
       needMpType,
+      changeMpType: changeMpRaw === 2 || changeMpRaw === 99 ? changeMpRaw : undefined,
+      useScript: afterScriptRaw > 0 ? `lua:${afterScriptRaw}` : undefined,
       conditions: Object.keys(conds).length > 0 ? conds : undefined,
       makeItems: makeItems.length > 0 ? makeItems : undefined,
       needMaterialId: Number(it.GenerateItemNeedCost ?? -1) >= 0 ? String(it.GenerateItemNeedCost) : undefined,

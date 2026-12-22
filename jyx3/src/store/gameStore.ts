@@ -486,6 +486,7 @@ interface GameStoreState {
   _createLuaBridgeHost: (ctx?: {
     eventIndex?: number;
     useItemId?: string;
+    useItemRoleId?: string;
     ensureInputBlocked?: () => void;
     onTimelinePlayed?: () => void;
     onPlayerAnimSwitched?: () => void;
@@ -552,6 +553,7 @@ interface GameStoreState {
       eventIndex?: number;
       entityKey?: string;
       useItemId?: string;
+      useItemRoleId?: string;
       deferInputBlock?: boolean;
     }
   ) => Promise<void>;
@@ -2825,6 +2827,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         currentSceneId: sceneIdNow,
         currentEventIndex: ctx.eventIndex ?? 0,
         currentUseItemId: ctx.useItemId,
+        currentUseItemRoleId: ctx.useItemRoleId,
         talk: async (roleId, content, _talkName, talkType = 0) => {
           ensureInputBlocked();
           const mod = get().activeMod;
@@ -3007,6 +3010,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             maxMp: ch.maxMp,
             skills: ch.skills,
           };
+        },
+        getRoleRuntime: (roleId) => {
+          const r = currentRoleOf(roleId);
+          return r ? { ...r } : null;
+        },
+        setRoleRuntimeField: (roleId, field, value) => {
+          mutatePartyRole(roleId, (r) => {
+            (r as unknown as Record<string, unknown>)[field] = value;
+          });
         },
         getItemName: (itemId) => {
           const it = get().activeMod.items.find((i) => i.id === String(itemId));
@@ -4282,6 +4294,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const storyHost = get()._createLuaBridgeHost({
         eventIndex: ctx.eventIndex,
         useItemId: ctx.useItemId,
+        useItemRoleId: ctx.useItemRoleId,
         ensureInputBlocked,
         onTimelinePlayed: () => {
           timelinePlayed = true;
@@ -4691,7 +4704,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       } else if (scriptRef) {
         void get().runEventById(
           scriptRef.startsWith('lua:') ? scriptRef : `lua:${scriptRef}`,
-          { useItemId: itemId }
+          { useItemId: itemId, useItemRoleId: role.characterId }
         );
       }
     }

@@ -674,16 +674,35 @@ function canUseItemImpl(
         // Reported only once every other requirement below is met.
         needsCastration = role.sex === 'male';
       }
-      if (
-        item.needMpType &&
-        item.needMpType !== 'harmony' &&
-        role.mpType !== 'harmony' &&
-        role.mpType !== item.needMpType
-      ) {
-        return {
-          ok: false,
-          reason: t('内力属性不合（需{val}性内力）', { val: item.needMpType === 'yin' ? t('阴') : t('阳') }),
-        };
+      const needMp = item.needMpType;
+      if (needMp) {
+        // V1 `NeedMPType`: yin 允许阴/调和, yang 允许阳/调和, pureYin 仅阴, pureYang 仅阳, harmony 仅调和.
+        const mpOk =
+          needMp === 'yin'
+            ? role.mpType === 'yin' || role.mpType === 'harmony'
+            : needMp === 'yang'
+              ? role.mpType === 'yang' || role.mpType === 'harmony'
+              : needMp === 'pureYin'
+                ? role.mpType === 'yin'
+                : needMp === 'pureYang'
+                  ? role.mpType === 'yang'
+                  : role.mpType === 'harmony';
+        if (!mpOk) {
+          const label =
+            needMp === 'yin'
+              ? t('阴')
+              : needMp === 'yang'
+                ? t('阳')
+                : needMp === 'pureYin'
+                  ? t('纯阴')
+                  : needMp === 'pureYang'
+                    ? t('纯阳')
+                    : t('调和');
+          return {
+            ok: false,
+            reason: t('内力属性不合（需{val}性内力）', { val: label }),
+          };
+        }
       }
       const maxSkillCount = getModRules().maxSkillCount;
       if (item.teachesSkillId && role.skills.length >= maxSkillCount) {
@@ -851,14 +870,40 @@ function useItemOnRoleImpl(
     next.attack += item.attack;
     next.defence += item.defence;
     next.qinggong += item.qinggong;
+    next.heal += item.healGain ?? 0;
+    next.usePoison += item.usePoisonGain ?? 0;
+    next.dePoison += item.dePoisonGain ?? 0;
     next.antiPoison += item.antiPoisonGain ?? 0;
+    next.quanzhang += item.quanzhangGain ?? 0;
+    next.yujian += item.yujianGain ?? 0;
+    next.shuadao += item.shuadaoGain ?? 0;
+    next.qimen += item.qimenGain ?? 0;
+    next.anqi += item.anqiGain ?? 0;
+    next.wuxuechangshi += item.wuxueGain ?? 0;
     next.pinde += item.pindeGain ?? 0;
+    next.attackPoison += item.poisonAttack;
+    if (item.grantsZuoyouhubo) next.zuoyouhubo = true;
+    if (item.changeMpType === 2) next.mpType = 'harmony';
+    else if (item.changeMpType === 99) next.mpType = Math.random() < 0.5 ? 'yin' : 'yang';
 
     const capHp = eff.maxHp + item.maxHp;
     const capMp = eff.maxMp + item.maxMp;
-    next.hurt = Math.max(0, next.hurt - item.hurtRestore);
-    next.poison = Math.max(0, next.poison - item.poisonRestore);
-    next.hp = Math.min(capHp, next.hp + item.hpRestore);
+    next.poison = Math.max(0, next.poison + (item.poisonGain ?? 0) - item.poisonRestore);
+    if (item.jyx2ItemType !== undefined) {
+      // V1 `RoleInstance.UseItem`: heal caps at missing hp, floors at 5–15, is attenuated by
+      // poison (halved past 2500), and the healed amount also soothes 内伤 (CalculateHealHurt).
+      let add = item.hpRestore;
+      if (add > capHp - next.hp) add = capHp - next.hp;
+      if (add <= 0) add = 5 + Math.floor(Math.random() * 11);
+      if (next.poison > 2500) add = Math.floor(add / 2);
+      else if (next.poison > 0) add = Math.floor((add * (5000 - next.poison)) / 5000);
+      next.hp = Math.min(capHp, next.hp + add);
+      const healHurt = Math.max(5, Math.floor((add * 100) / Math.max(1, capHp)) + next.hpInc);
+      next.hurt = Math.max(0, next.hurt - healHurt);
+    } else {
+      next.hurt = Math.max(0, next.hurt - item.hurtRestore);
+      next.hp = Math.min(capHp, next.hp + item.hpRestore);
+    }
     next.mp = Math.min(capMp, next.mp + item.mpRestore);
     next.tili = Math.min(Math.max(next.tili, getRoleMaxTili(next, hooks)), next.tili + item.tiliRestore);
     next = limitRoleAttrs(next, true, hooks);
@@ -868,6 +913,7 @@ function useItemOnRoleImpl(
       role: next,
       consumed: item.consumable,
       message: t('{name} 服用了【{name2}】', { name: tMod(role.name), name2: tMod(item.name) }),
+      ...(item.useScript ? { afterScript: item.useScript } : {}),
     };
   };
 

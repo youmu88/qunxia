@@ -30,6 +30,11 @@ export function createJyx2Compat(
     return Number.isFinite(n) ? n : fallback;
   };
   const globals = (): Globals => (ctx.luaGlobals ??= {});
+  // V1 sets `GLOBAL_USEING_ITEM_ROLE_ID` before running an item's afterScrpit (ItemUseScript);
+  // every other story context resets it to -1 so a later event cannot reuse a stale role.
+  const activeItemRoleId = Number(ctx.useItemRoleId);
+  globals().GLOBAL_USEING_ITEM_ROLE_ID =
+    String(ctx.useItemRoleId ?? '') !== '' && Number.isFinite(activeItemRoleId) ? activeItemRoleId : -1;
   const rows = (id: string): Array<Record<string, any>> =>
     (opts.getTableRows?.(id) ?? []) as Array<Record<string, any>>;
   const findRow = (tableId: string, id: unknown): Record<string, any> | undefined => {
@@ -779,16 +784,61 @@ export function installJyx2GlobalShims(ctx: StoryContext, opts: Jyx2CompatOption
 
   const runtimeInstance: Record<string, any> = {
     Player: playerProxy,
-    GetRole: (id: unknown) => ({
-      Id: num(id),
-      get Name() {
-        return ctx.getRoleConfig?.(num(id))?.name ?? '';
-      },
-      get Level() {
-        return ctx.getRoleConfig?.(num(id))?.level ?? 1;
-      },
-      Wugongs: [],
-    }),
+    GetRole: (id: unknown) => {
+      const rid = num(id);
+      const base: Record<string, unknown> = { Id: rid, Key: rid };
+      const snapshot = (): Record<string, unknown> | null => {
+        const r = ctx.getRoleRuntime?.(rid);
+        return r ? (r as unknown as Record<string, unknown>) : null;
+      };
+      // V1 `CS.Jyx2.GameRuntimeData.Instance:GetRole(id)` is a live RoleInstance: the item
+      // afterScrpit scripts read AND write it (`role.IQ = IQ`). Property names are PascalCase.
+      const V1_ATTR: Record<string, string> = {
+        IQ: 'iq', Hp: 'hp', MaxHp: 'maxHp', Mp: 'mp', MaxMp: 'maxMp', Tili: 'tili',
+        Heal: 'heal', UsePoison: 'usePoison', DePoison: 'dePoison', AntiPoison: 'antiPoison',
+        Attack: 'attack', Defence: 'defence', Qinggong: 'qinggong',
+        Quanzhang: 'quanzhang', Yujian: 'yujian', Shuadao: 'shuadao', Qimen: 'qimen', Anqi: 'anqi',
+        Wuxuechangshi: 'wuxuechangshi', Pinde: 'pinde', Shengwang: 'shengwang',
+        AttackPoison: 'attackPoison', Level: 'level', Exp: 'exp', Hurt: 'hurt', Poison: 'poison',
+        HpInc: 'hpInc',
+      };
+      return new Proxy(base, {
+        get(t, prop) {
+          if (typeof prop !== 'string') return Reflect.get(t, prop);
+          if (prop in t) return Reflect.get(t, prop);
+          const rt = snapshot();
+          if (prop === 'Name') return (rt?.name as string) ?? ctx.getRoleConfig?.(rid)?.name ?? '';
+          if (prop === 'MpType') return rt?.mpType === 'yin' ? 0 : rt?.mpType === 'yang' ? 1 : 2;
+          if (prop === 'Zuoyouhubo') return rt?.zuoyouhubo ? 1 : 0;
+          if (prop === 'Wugongs') return rt?.skills ?? [];
+          const key = V1_ATTR[prop];
+          if (key) return rt?.[key] ?? 0;
+          return undefined;
+        },
+        set(t, prop, value) {
+          if (typeof prop !== 'string') return true;
+          if (prop === 'Id' || prop === 'Key') {
+            Reflect.set(t, prop, value);
+            return true;
+          }
+          if (prop === 'MpType') {
+            ctx.setPersonMpPro?.(rid, num(value));
+            return true;
+          }
+          if (prop === 'Zuoyouhubo') {
+            ctx.setRoleRuntimeField?.(rid, 'zuoyouhubo', num(value) !== 0);
+            return true;
+          }
+          const key = V1_ATTR[prop];
+          if (key) {
+            ctx.setRoleRuntimeField?.(rid, key, num(value));
+            return true;
+          }
+          Reflect.set(t, prop, value);
+          return true;
+        },
+      });
+    },
     GetItemCount: (id: unknown) => (ctx.haveItem(num(id)) ? 1 : 0),
     IsRoleInTeam: (id: unknown) => ctx.inTeam(num(id)),
     GetTeamMembersCount: () => ctx.getTeamMembersCount(),
