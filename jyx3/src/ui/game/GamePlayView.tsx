@@ -343,6 +343,11 @@ export const GamePlayView: React.FC = () => {
             setReadySceneKey(activeSceneKeyRef.current);
           }
         },
+        onSceneError: (sceneId, message) => {
+          const st = useGameStore.getState();
+          const sceneName = st.activeMod.scenes.find((s) => s.id === sceneId)?.name ?? sceneId;
+          st.pushToast(tr('场景「{name}」加载失败: {message}', { name: sceneName, message }), 'warn');
+        },
         onBattleLoading: (loading, battleSessionKey) => {
           setBattleLoading(loading);
           if (!loading && battleSessionKey) {

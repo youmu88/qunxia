@@ -302,6 +302,7 @@ const messages: TranslationCatalog = {
   "镜头回正 / 旋转": "鏡頭回正 / 旋轉",
   "镜头视角": "鏡頭視角",
   "剧情脚本异常: {message}": "劇情腳本異常: {message}",
+  "场景「{name}」加载失败: {message}": "場景「{name}」載入失敗: {message}",
   "绝世": "絕世",
   "均衡": "均衡",
   "开场剧情": "開場劇情",

@@ -1627,19 +1627,29 @@ export const useModStore = create<ModStoreState>((set, get) => ({
     if (!item.entry.packageUrl) {
       throw new Error(tr('MOD【{name}】缺少 packageUrl 或内嵌数据包', { name: item.entry.name }));
     }
+    const packageUrl = withBasePath(item.entry.packageUrl);
+    // A MOD package must not stay pinned to a stale offline copy: ask the network first (the
+    // `jyx3-net` flag makes the service worker skip its cache), then fall back to whatever the
+    // worker/cache can serve (full load mode offline).
     let resp: Response;
     try {
-      resp = await fetch(withBasePath(item.entry.packageUrl));
+      resp = await fetch(`${packageUrl}${packageUrl.includes('?') ? '&' : '?'}jyx3-net=1`, {
+        cache: 'no-store',
+      });
     } catch (err) {
-      // Offline: a MOD downloaded in full load mode can still be inspected, exported or cloned.
-      if (downloadable) {
-        const record = await getModInstallStorage().getRecord(installKeyFor(item.sourceId, item.entry.id));
-        if (record) {
-          if (forPlay) await activateInstalledModAssets(record);
-          return record.package;
+      try {
+        resp = await fetch(packageUrl);
+      } catch (fallbackErr) {
+        // Offline: a MOD downloaded in full load mode can still be inspected, exported or cloned.
+        if (downloadable) {
+          const record = await getModInstallStorage().getRecord(installKeyFor(item.sourceId, item.entry.id));
+          if (record) {
+            if (forPlay) await activateInstalledModAssets(record);
+            return record.package;
+          }
         }
+        throw fallbackErr;
       }
-      throw err;
     }
     if (!resp.ok) {
       throw new Error(tr('下载 MOD 包失败: HTTP {status}', { status: resp.status }));

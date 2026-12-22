@@ -211,6 +211,8 @@ export interface WuxiaEngineCallbacks {
   onEditorCameraChange?: (state: EditorCameraState) => void;
   onScreenLabels?: (labels: ScreenLabelItem[]) => void;
   onSceneLoading?: (loading: boolean, sceneName?: string) => void;
+  /** The scene's 3D content could not be composed (bad or missing scene data); play continues without it. */
+  onSceneError?: (sceneId: string, message: string) => void;
   onBattleLoading?: (loading: boolean, battleSessionKey?: string, battleName?: string) => void;
   onBoatPrompt?: (prompt: BoatPromptInfo | null) => void;
   onBoatStateChange?: (boat: EngineWorldBoatState) => void;

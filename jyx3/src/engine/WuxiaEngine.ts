@@ -1571,6 +1571,9 @@ export class WuxiaEngine {
         }
       } catch (err) {
         console.warn(`[WuxiaEngine] Scene compose failed for ${sceneDef.id}:`, err);
+        if (!this.disposed && this.loadSeq === mySeq) {
+          this.callbacks.onSceneError?.(sceneDef.id, err instanceof Error ? err.message : String(err));
+        }
         if (hasRealGlb && !this.disposed && this.loadSeq === mySeq) {
           this.configureSceneLighting(this.currentSceneDef ?? sceneDef);
         }

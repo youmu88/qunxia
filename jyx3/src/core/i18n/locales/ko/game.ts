@@ -302,6 +302,7 @@ const messages: TranslationCatalog = {
   "镜头回正 / 旋转": "카메라 정렬 / 회전",
   "镜头视角": "카메라 시점",
   "剧情脚本异常: {message}": "스토리 스크립트 오류: {message}",
+  "场景「{name}」加载失败: {message}": "씬 「{name}」 불러오기 실패: {message}",
   "绝世": "절세",
   "均衡": "균형",
   "开场剧情": "오프닝 스토리",

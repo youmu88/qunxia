@@ -302,6 +302,7 @@ const messages: TranslationCatalog = {
   "镜头回正 / 旋转": "Reset / Rotate Camera",
   "镜头视角": "Camera View",
   "剧情脚本异常: {message}": "Story script error: {message}",
+  "场景「{name}」加载失败: {message}": "Failed to load scene \"{name}\": {message}",
   "绝世": "Peerless",
   "均衡": "Balanced",
   "开场剧情": "Opening Event",
