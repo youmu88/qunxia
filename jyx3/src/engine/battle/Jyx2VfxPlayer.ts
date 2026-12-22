@@ -19,6 +19,7 @@ import {
   resolveModAssetUrlSync,
 } from '../../assets/assetResolver';
 import { disposeObjectSubtree } from '../core/AssetCache';
+import { runAssetLoad } from '../core/assetConcurrency';
 import {
   createGhostDepthMaterial,
   createGhostShadowMaterial,
@@ -33,7 +34,7 @@ const cachedPrefabsById = new Map<string, Jyx2VfxPrefabDef>();
 export async function loadJyx2VfxCatalog(): Promise<Jyx2VfxCatalog | null> {
   if (cachedCatalog) return cachedCatalog;
   if (!catalogPromise) {
-    catalogPromise = fetch(withBasePath(VFX_CATALOG_URL))
+    catalogPromise = runAssetLoad(() => fetch(withBasePath(VFX_CATALOG_URL)))
       .then(async (res) => {
         if (!res.ok) return null;
         const data = (await res.json()) as Jyx2VfxCatalog;
@@ -72,7 +73,7 @@ export function loadModVfxCatalog(): Promise<void> {
   modCatalogPromise = resolveModAssetUrlAsync(MOD_VFX_CATALOG_PATH)
     .then(async (url) => {
       if (!url || url === MOD_VFX_CATALOG_PATH) return; // no MOD asset context
-      const res = await fetch(withBasePath(url));
+      const res = await runAssetLoad(() => fetch(withBasePath(url)));
       if (!res.ok) return;
       const data = (await res.json()) as Partial<Jyx2VfxCatalog>;
       if (modCatalogVersion !== version || !Array.isArray(data.prefabs)) return;
@@ -99,7 +100,7 @@ function resolveVfxAssetUrl(url: string): string {
 // Texture & Mesh Geometry Caches (Unity UV / Meter conventions)
 // ============================================================================
 
-const vfxTexLoader = new THREE.TextureLoader();
+const vfxImageLoader = new THREE.ImageLoader();
 const vfxTexCache = new Map<string, THREE.Texture>();
 const vfxTexReadyCache = new Map<string, Promise<void>>();
 let whitePixelTex: THREE.DataTexture | null = null;
@@ -121,12 +122,22 @@ function loadVfxTexture(url?: string): THREE.Texture {
   const ready = new Promise<void>((res) => {
     resolveReady = res;
   });
-  const tex = vfxTexLoader.load(
-    resolved,
-    () => resolveReady(),
-    undefined,
-    () => resolveReady()
-  );
+  const tex = new THREE.Texture();
+  void runAssetLoad(
+    () =>
+      new Promise<void>((resolve) => {
+        vfxImageLoader.load(
+          resolved,
+          (image) => {
+            tex.image = image;
+            tex.needsUpdate = true;
+            resolve();
+          },
+          undefined,
+          () => resolve()
+        );
+      })
+  ).then(resolveReady);
   tex.flipY = true; // Unity / WebGL bottom-left UV convention
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -276,8 +287,7 @@ function loadVfxMeshGeometry(meshUrl: string): Promise<THREE.BufferGeometry> {
   const resolved = resolveVfxAssetUrl(meshUrl);
   const existing = vfxGeoCache.get(resolved);
   if (existing) return existing;
-  const p = vfxFbxLoader
-    .loadAsync(resolved)
+  const p = runAssetLoad(() => vfxFbxLoader.loadAsync(resolved))
     .then((group) => {
       group.updateMatrixWorld(true);
       const collected: THREE.BufferGeometry[] = [];
@@ -322,7 +332,7 @@ function loadDragonScene(
   const resolved = resolveVfxAssetUrl(meshUrl);
   const existing = vfxDragonSceneCache.get(resolved);
   if (existing) return existing;
-  const p = vfxFbxLoader.loadAsync(resolved).then((root) => {
+  const p = runAssetLoad(() => vfxFbxLoader.loadAsync(resolved)).then((root) => {
     root.updateMatrixWorld(true);
     return { root, animations: root.animations ?? [] };
   });

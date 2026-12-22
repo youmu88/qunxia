@@ -13,6 +13,7 @@ import {
 } from './glbNodeIndex';
 import { withBasePath } from '../../platform/basePath';
 import { isLocalModAssetPath, resolveModAssetUrlSync } from '../../assets/assetResolver';
+import { runAssetLoad } from './assetConcurrency';
 
 const loadingManager = new THREE.LoadingManager();
 loadingManager.addHandler(/\.tga$/i, new TGALoader(loadingManager));
@@ -21,7 +22,7 @@ const gltfLoader = new GLTFLoader(loadingManager);
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 const fbxLoader = new FBXLoader(loadingManager);
 const objLoader = new OBJLoader(loadingManager);
-const textureLoader = new THREE.TextureLoader(loadingManager);
+const imageLoader = new THREE.ImageLoader(loadingManager);
 const cubeLoader = new THREE.CubeTextureLoader(loadingManager);
 
 export type ModAssetUrlResolver = (rawUrl: string) => Promise<string>;
@@ -181,15 +182,15 @@ export async function fetchSceneMeta(metaUrl: string): Promise<Jyx2SceneMeta> {
   const url = withBasePath(resolved);
   let cached = metaCache.get(url);
   if (!cached) {
-    cached = fetch(url)
-      .then((r) => {
+    cached = runAssetLoad(() =>
+      fetch(url).then((r) => {
         if (!r.ok) throw new Error(`Failed to fetch scene meta ${url}: ${r.status}`);
         return r.json() as Promise<Jyx2SceneMeta>;
       })
-      .catch((err) => {
-        metaCache.delete(url);
-        throw err;
-      });
+    ).catch((err) => {
+      metaCache.delete(url);
+      throw err;
+    });
     metaCache.set(url, cached);
   }
   return cached;
@@ -197,12 +198,12 @@ export async function fetchSceneMeta(metaUrl: string): Promise<Jyx2SceneMeta> {
 
 export async function fetchChestClips(): Promise<ChestClipCatalog> {
   if (!chestClipsPromise) {
-    chestClipsPromise = fetch(withBasePath('/assets/jyx2-3d/chest-clips.json'))
-      .then((r) => {
+    chestClipsPromise = runAssetLoad(() =>
+      fetch(withBasePath('/assets/jyx2-3d/chest-clips.json')).then((r) => {
         if (!r.ok) return {} as ChestClipCatalog;
         return r.json() as Promise<ChestClipCatalog>;
       })
-      .catch(() => ({} as ChestClipCatalog));
+    ).catch(() => ({} as ChestClipCatalog));
   }
   return chestClipsPromise;
 }
@@ -214,15 +215,15 @@ async function fetchGlbBuffer(gltfUrl: string): Promise<ArrayBuffer> {
       const oldestKey = sceneBufferCache.keys().next().value;
       if (oldestKey) sceneBufferCache.delete(oldestKey);
     }
-    cached = fetch(gltfUrl)
-      .then((r) => {
+    cached = runAssetLoad(() =>
+      fetch(gltfUrl).then((r) => {
         if (!r.ok) throw new Error(`Failed to fetch scene GLB ${gltfUrl}: ${r.status}`);
         return r.arrayBuffer();
       })
-      .catch((err) => {
-        sceneBufferCache.delete(gltfUrl);
-        throw err;
-      });
+    ).catch((err) => {
+      sceneBufferCache.delete(gltfUrl);
+      throw err;
+    });
     sceneBufferCache.set(gltfUrl, cached);
   }
   return cached;
@@ -318,7 +319,7 @@ export async function loadSceneGlb(gltfUrl: string): Promise<GLTF> {
     };
   }
   if (fmt === 'gltf') {
-    return registerSceneAssets(await gltfLoader.loadAsync(resolved));
+    return registerSceneAssets(await runAssetLoad(() => gltfLoader.loadAsync(resolved)));
   }
   const buf = await fetchGlbBuffer(resolved);
   const basePath = THREE.LoaderUtils.extractUrlBase(resolved);
@@ -460,8 +461,7 @@ export async function loadNativeModelAsset(
   if (!cached) {
     const fmt = detectModelFormat(url, resolved);
     if (fmt === 'fbx') {
-      cached = fbxLoader
-        .loadAsync(resolved)
+      cached = runAssetLoad(() => fbxLoader.loadAsync(resolved))
         .then((group) => ({
           root: group,
           animations: group.animations ?? [],
@@ -471,8 +471,7 @@ export async function loadNativeModelAsset(
           throw err;
         });
     } else if (fmt === 'obj') {
-      cached = objLoader
-        .loadAsync(resolved)
+      cached = runAssetLoad(() => objLoader.loadAsync(resolved))
         .then((group) => ({
           root: group,
           animations: [],
@@ -487,7 +486,7 @@ export async function loadNativeModelAsset(
           ? fetchGlbBuffer(resolved).then((buf) =>
               parseGlbWithModRelativeUris(buf, url, THREE.LoaderUtils.extractUrlBase(resolved))
             )
-          : gltfLoader.loadAsync(resolved);
+          : runAssetLoad(() => gltfLoader.loadAsync(resolved));
       cached = gltfPromise
         .then((gltf) => ({
           root: gltf.scene,
@@ -553,10 +552,9 @@ export function loadCachedTexture(
   });
   trackTexturePromise(p);
   const done = () => settle?.();
-  const tex = textureLoader.load(resolvedUrl, done, undefined, done);
-  if (tex.image) {
-    done();
-  }
+
+  // 纹理走 <img> 加载（ImageLoader）：经并发闸门排队，避免场景切换瞬间爆发几十个并行请求。
+  const tex = new THREE.Texture();
   tex.flipY = false;
   if (opts.isControlMap) {
     tex.colorSpace = THREE.NoColorSpace;
@@ -574,6 +572,23 @@ export function loadCachedTexture(
   }
   texCache.set(key, tex);
   textureKeys.set(tex, key);
+
+  void runAssetLoad(
+    () =>
+      new Promise<void>((resolve) => {
+        imageLoader.load(
+          resolvedUrl,
+          (image) => {
+            tex.image = image;
+            tex.needsUpdate = true;
+            resolve();
+          },
+          undefined,
+          () => resolve()
+        );
+      })
+  ).then(done, done);
+
   return tex;
 }
 

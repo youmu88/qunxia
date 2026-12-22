@@ -1,5 +1,6 @@
 import type { ScenePrefabTemplate } from '../core/editor/sceneAssetCatalog';
 import { withBasePath } from '../platform/basePath';
+import { runAssetLoad } from '../engine/core/assetConcurrency';
 
 export interface BuiltinSceneGlbEntry {
   name: string;
@@ -39,7 +40,9 @@ let cachedCatalogPromise: Promise<BuiltinCatalogPayload> | null = null;
 
 export async function loadBuiltinAssetCatalog(): Promise<BuiltinCatalogPayload> {
   if (!cachedCatalogPromise) {
-    cachedCatalogPromise = fetch(withBasePath('/assets/jyx2-3d/prefab-catalog.json'))
+    cachedCatalogPromise = runAssetLoad(() =>
+      fetch(withBasePath('/assets/jyx2-3d/prefab-catalog.json'))
+    )
       .then((r) =>
         r.ok
           ? (r.json() as Promise<{

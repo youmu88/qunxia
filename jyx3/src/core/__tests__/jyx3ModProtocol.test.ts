@@ -54,11 +54,11 @@ describe('jyx3mod protocol & keep-all-assets resolvers', () => {
       null
     );
     const loadSpy = vi
-      .spyOn(THREE.TextureLoader.prototype, 'load')
-      .mockImplementation((_url, done) => {
-        const tex = new THREE.Texture();
-        done?.(tex);
-        return tex;
+      .spyOn(THREE.ImageLoader.prototype, 'load')
+      .mockImplementation((_url, onLoad) => {
+        const img = {} as HTMLImageElement;
+        onLoad?.(img);
+        return img;
       });
 
     loadCachedTexture('assets/jyx2-3d/scenes/jyx2/00_hufeiju.splat0.png', {

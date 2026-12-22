@@ -18,6 +18,7 @@ import {
   resolveModAssetUrlAsync,
 } from '../../assets/assetResolver';
 import { loadCachedTexture, loadNativeModelAsset, markSharedModelSubtree } from '../core/AssetCache';
+import { runAssetLoad } from '../core/assetConcurrency';
 import { applyNativeWuxiaMaterials } from '../pipeline/NativeMaterialSystem';
 import { withBasePath } from '../../platform/basePath';
 
@@ -65,7 +66,7 @@ function loadModWeaponCatalogFile(): Promise<void> {
   modFilePromise = resolveModAssetUrlAsync(MOD_WEAPON_CATALOG_PATH)
     .then(async (url) => {
       if (!url || url === MOD_WEAPON_CATALOG_PATH || typeof fetch === 'undefined') return; // no MOD asset context
-      const res = await fetch(withBasePath(url));
+      const res = await runAssetLoad(() => fetch(withBasePath(url)));
       if (!res.ok) return;
       const parsed = WeaponCatalogOverlaySchema.safeParse(await res.json());
       if (modFileVersion !== version) return;
@@ -110,7 +111,7 @@ function loadBuiltinWeaponCatalog(): Promise<Jyx2WeaponCatalog | null> {
   if (cachedCatalog || baseLoaded) return Promise.resolve(cachedCatalog);
   if (!catalogPromise) {
     if (typeof fetch === 'undefined') return Promise.resolve(null);
-    catalogPromise = fetch(withBasePath(WEAPON_CATALOG_URL))
+    catalogPromise = runAssetLoad(() => fetch(withBasePath(WEAPON_CATALOG_URL)))
       .then((res) => {
         if (!res.ok) return null;
         return res.json() as Promise<Jyx2WeaponCatalog>;
@@ -215,8 +216,7 @@ async function loadWeaponTemplate(def: Jyx2WeaponMeshDef): Promise<THREE.Group> 
     weaponTemplateCache.set(key, cached);
   }
   if (!cached) {
-    cached = weaponFbxLoader
-      .loadAsync(withBasePath(url))
+    cached = runAssetLoad(() => weaponFbxLoader.loadAsync(withBasePath(url)))
       .then((group) => {
         normalizeWeaponFbxRoot(group, def.stripRootTransform);
         const sharedMat = buildWeaponMaterial(def);

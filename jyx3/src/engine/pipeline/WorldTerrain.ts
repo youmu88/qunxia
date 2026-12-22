@@ -3,19 +3,22 @@ import { gunzipSync } from 'three/examples/jsm/libs/fflate.module.js';
 import { isLocalModAssetPath } from '../../assets/assetResolver';
 import { withBasePath } from '../../platform/basePath';
 import { resolveAssetUrl } from '../core/AssetCache';
+import { runAssetLoad } from '../core/assetConcurrency';
 import { terrainGrid } from './TerrainGrid';
 import { packWorldTerrain } from './WorldHeightField';
 
 async function fetchTerrainBin(url: string): Promise<Uint16Array | null> {
   try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    if (response.body && typeof DecompressionStream !== 'undefined') {
-      const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
-      return new Uint16Array(await new Response(stream).arrayBuffer());
-    }
-    const bytes = gunzipSync(new Uint8Array(await response.arrayBuffer()));
-    return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    return await runAssetLoad(async () => {
+      const response = await fetch(url);
+      if (!response.ok) return null;
+      if (response.body && typeof DecompressionStream !== 'undefined') {
+        const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+        return new Uint16Array(await new Response(stream).arrayBuffer());
+      }
+      const bytes = gunzipSync(new Uint8Array(await response.arrayBuffer()));
+      return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    });
   } catch {
     return null;
   }
