@@ -69,6 +69,7 @@ import {
   parseEventTriggerRef,
   resolveModEntryScriptKey,
 } from './triggerResolver';
+import { createJyRyLuaGlobals } from '../../sdk/jyryLuaGlobals';
 
 interface HookRegistration {
   id: string;
@@ -420,6 +421,8 @@ export class TsModRuntime implements CoreHookInvoker {
   private readonly bootedScripts: string[] = [];
   private readonly logs: ModExtensionLogEntry[] = [];
   private readonly shared: Record<string, unknown> = {};
+  /** Lua globals shared by legacy Lua-derived story scripts (persist for the runtime's lifetime). */
+  private readonly luaGlobals: Record<string, unknown> = createJyRyLuaGlobals();
   private readonly battleStateStack: BattleState[] = [];
   private hookSeq = 0;
 
@@ -1266,6 +1269,11 @@ export class TsModRuntime implements CoreHookInvoker {
       hasHook: (h) => this.hasHook(h),
       invokeHookSync: (h, c, def) => this.invokeHookSync(h, c, def),
       callCustomApi: (name, args) => this.callCustomApi(name, args),
+      luaGlobals: this.luaGlobals,
+      getTableRows: (tableId) =>
+        (this.mod.customTables ?? []).find((t) => t.id === tableId)?.rows as unknown as
+          | Array<Record<string, unknown>>
+          | undefined,
     });
 
     let handler: ((ctx: typeof storyCtx) => unknown) | undefined;

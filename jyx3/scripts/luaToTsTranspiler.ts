@@ -175,6 +175,27 @@ const FN_MAP: Record<string, FnMapping> = {
   instruct_57: { method: 'noopVisual', isAsync: false },
   EnterPond: { method: 'noopVisual', isAsync: false },
   LeavePond: { method: 'noopVisual', isAsync: false },
+
+  // Legacy workshop-mod Lua APIs (implemented by src/sdk/jyx2Compat.ts).
+  // Only the asynchronous ones need an explicit entry: every other unknown Lua
+  // call falls back to `ctx.jyx2["<name>"](...)` in translateExpr.
+  RyModifyEvent: { method: 'jyx2.RyModifyEvent', isAsync: true },
+  DarkScene: { method: 'jyx2.DarkScene', isAsync: true },
+  LightScene: { method: 'jyx2.LightScene', isAsync: true },
+  notTryBattle: { method: 'jyx2.notTryBattle', isAsync: true },
+  notAskJoin: { method: 'jyx2.notAskJoin', isAsync: true },
+  notAskBattle: { method: 'jyx2.notAskBattle', isAsync: true },
+  notAskRest: { method: 'jyx2.notAskRest', isAsync: true },
+  notTryBattleWithConfig: { method: 'jyx2.notTryBattleWithConfig', isAsync: true },
+  TryBattleWithConfig: { method: 'jyx2.TryBattleWithConfig', isAsync: true },
+  PlayMP4: { method: 'jyx2.PlayMP4', isAsync: true },
+  LongSelect: { method: 'jyx2.LongSelect', isAsync: true },
+  NxTalk: { method: 'jyx2.NxTalk', isAsync: true },
+  SaveZhouMuAndBackToMenu: { method: 'jyx2.SaveZhouMuAndBackToMenu', isAsync: true },
+  initLine: { method: 'jyx2.initLine', isAsync: true },
+  StartSBattle: { method: 'jyx2.StartSBattle', isAsync: true },
+  OpenSShop: { method: 'jyx2.OpenSShop', isAsync: true },
+  pairs: { method: 'jyx2.pairs', isAsync: false },
 };
 
 /**
@@ -425,10 +446,36 @@ function translateExpr(raw: string, zeroBasedArrays: Set<string>): string {
     }
   }
 
-  // Index access `items[expr]`
-  const idxMatch = /^([A-Za-z_][A-Za-z0-9_]*)\[([\s\S]+)\]$/.exec(expr);
+  // Index access `items[expr]` (base may be dotted, e.g. `Jyx2.ConfigMgr.Item[id]`; the lowerer may emit a space before `[`)
+  const idxMatch = /^([A-Za-z_][A-Za-z0-9_.]*)\s*\[([\s\S]+)\]$/.exec(expr);
   if (idxMatch) {
     return `${idxMatch[1]}[${translateExpr(idxMatch[2], zeroBasedArrays)}]`;
+  }
+
+  // Inline Lua function literal lowered by the tokenizer: `function (params) { <statements> }`
+  const fnLitMatch = /^function\s*\(([^)]*)\)\s*\{([\s\S]*)\}$/.exec(expr);
+  if (fnLitMatch) {
+    const stmts = splitTopLevel(fnLitMatch[2], ';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const simple = stmts.every((s) => !/^::|\bgoto\b|\bthen\b/.test(s));
+    if (simple) {
+      const bodyTs: string[] = [];
+      for (const st of stmts) {
+        const decl = /^(?:const|let|var|local)\s+([A-Za-z_$][\w$]*)\s*=\s*([\s\S]+)$/.exec(st);
+        if (decl) {
+          bodyTs.push(`const ${decl[1]} = ${translateExpr(decl[2], zeroBasedArrays)};`);
+          continue;
+        }
+        const asg = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*)\s*=(?!=)\s*([\s\S]+)$/.exec(st);
+        if (asg) {
+          bodyTs.push(`${asg[1]} = ${translateExpr(asg[2], zeroBasedArrays)};`);
+          continue;
+        }
+        bodyTs.push(`${translateExpr(st, zeroBasedArrays)};`);
+      }
+      return `(async function (${fnLitMatch[1].trim()}) { ${bodyTs.join(' ')} })`;
+    }
   }
 
   // Function call `FnName(args...)` or `math.random(a, b)`
@@ -437,6 +484,12 @@ function translateExpr(raw: string, zeroBasedArrays: Set<string>): string {
     const fnName = callMatch[1];
     const rawArgs = callMatch[2].trim();
     const args = rawArgs ? splitTopLevel(rawArgs, ',').map((a) => translateExpr(a, zeroBasedArrays)) : [];
+
+    // `CS.*` / `Jyx2.*` calls are rooted at the Lua global shims (`ctx.luaGlobals.CS` / `.Jyx2`) —
+    // keep the callee path intact so `rewriteLuaGlobals` routes it to the shim.
+    if (fnName.startsWith('CS.') || fnName.startsWith('Jyx2.')) {
+      return `${fnName}(${args.join(', ')})`;
+    }
 
     if (fnName === 'math.random') {
       return `ctx.randomInt(${args.join(', ')})`;
@@ -451,7 +504,8 @@ function translateExpr(raw: string, zeroBasedArrays: Set<string>): string {
         : `ctx.${mapped.method}(${args.join(', ')})`;
       return mapped.isAsync ? `(await ${callStr})` : callStr;
     }
-    return `/* unmapped:${fnName} */ (${args.join(', ')})`;
+    // Unknown legacy Lua API: dispatch through the JYX2 compatibility namespace at runtime.
+    return `ctx.jyx2[${JSON.stringify(fnName)}](${args.join(', ')})`;
   }
 
   if (expr === 'nil') return 'undefined';
@@ -538,6 +592,100 @@ function tokenizeLuaStatements(cleaned: string): string[] {
 /**
  * Transpiles a legacy JYX2 / Sample Lua event script into clean, strictly-typed TypeScript.
  */
+/**
+ * Lua global variables read/written directly by legacy workshop-mod scripts (`GLOBAL_*`,
+ * `TRANS`, `NX_TALK`, ...). They are routed to `ctx.luaGlobals`, which the mod runtime
+ * keeps for the whole play session.
+ */
+const LUA_GLOBAL_NAMES = new Set<string>([
+  'ADDITION_SAVE_PATH',
+  'ADDITION_TEMP_PATH',
+  'CHALLENGE_IDS',
+  'CS',
+  'DUIZI_QUESTION',
+  'Jyx2',
+  'LAST_SELECT_ROLE',
+  'GLOBAL_BATTLE_LAST_USE_SKILLID',
+  'GLOBAL_JC_ROLES',
+  'GLOBAL_TZ_ROLES',
+  'NX_TALK',
+  'NUM_TEXT',
+  'ROLE_BATTLE_ONCE_IDS',
+  'SAVE_S_LEVEL',
+  'S_ITEM',
+  'S_LQ_REWARD',
+  'SONG_CI_QUESTION',
+  'TRANS',
+  'TRANS_TITLE',
+  'ZIMI_QUESTION',
+]);
+
+export function isLuaGlobalName(name: string): boolean {
+  return LUA_GLOBAL_NAMES.has(name) || /^GLOBAL_[A-Z0-9_]+$/.test(name);
+}
+
+/**
+ * Rewrites Lua globals in generated TS code to `ctx.luaGlobals.<name>`
+ * (string literals and comments are left untouched).
+ */
+export function rewriteLuaGlobals(code: string): string {
+  let out = '';
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < code.length) {
+        const c = code[i];
+        out += c;
+        if (c === '\\') {
+          i++;
+          if (i < code.length) out += code[i];
+          i++;
+          continue;
+        }
+        i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      while (i < code.length && code[i] !== '\n') {
+        out += code[i];
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      out += '/*';
+      i += 2;
+      while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) {
+        out += code[i];
+        i++;
+      }
+      out += '*/';
+      i += 2;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < code.length && /[A-Za-z0-9_$]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+      const prev = out.length ? out[out.length - 1] : '';
+      // `..` is Lua concat (translated later), not member access — `..GLOBAL_X` must still be rewritten.
+      const isMember = prev === '.' && out[out.length - 2] !== '.';
+      out += !isMember && isLuaGlobalName(word) ? `ctx.luaGlobals.${word}` : word;
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function transpileLuaEventToTs(luaSource: string, scriptKey: string): TranspileResult {
   // Detect legacy Unity/xLua hotfix or archive migration stubs (`sample:hotfix`, `jyx2:modentry`)
   if (
@@ -622,6 +770,16 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
         kind: 'assign',
         name,
         expr: translateExpr(assignMatch[2], zeroBasedArrays),
+      });
+      continue;
+    }
+
+    // Property / index assignment (`role.Key = 60000 + i`, `t[1] = x`)
+    const propAssign = /^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\[\]]+\])+)\s*=(?!=)\s*([\s\S]+)$/.exec(st);
+    if (propAssign && !/^(?:if|while|for|and|or|not)\b/.test(st)) {
+      ir.push({
+        kind: 'stmt',
+        code: `${propAssign[1]} = ${translateExpr(propAssign[2], zeroBasedArrays)};`,
       });
       continue;
     }
@@ -810,6 +968,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
   if (!hasLabels || !stillHasLabels) {
     const bodyLines: string[] = [];
     for (const v of hoistedVars) {
+      if (isLuaGlobalName(v)) continue;
       bodyLines.push(`  let ${v}: number = 0;`);
     }
     for (const n of normIr) {
@@ -819,7 +978,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
       else if (n.kind === 'stmt') bodyLines.push(`  ${n.code}`);
     }
     const code = `import type { StoryContext } from 'jyx3';\n\nexport async function run(ctx: StoryContext): Promise<void> {\n${bodyLines.join('\n')}\n}\n`;
-    return { code, usedStateMachine: false, isLegacyStub: false };
+    return { code: rewriteLuaGlobals(code), usedStateMachine: false, isLegacyStub: false };
   }
 
   // Pass 1: Try exact structured forward-only emission (`if`, `if/else`, labeled blocks)
@@ -1003,7 +1162,10 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
     if (!bodyLines) return null;
 
     const pre: string[] = [];
-    for (const v of hoistedVars) pre.push(`  let ${v}: number = 0;`);
+    for (const v of hoistedVars) {
+      if (isLuaGlobalName(v)) continue;
+      pre.push(`  let ${v}: number = 0;`);
+    }
     for (const v of hoistedLocals) pre.push(`  let ${v}: any;`);
     const allLines = [...pre, ...bodyLines];
     return `import type { StoryContext } from 'jyx3';\n\nexport async function run(ctx: StoryContext): Promise<void> {\n${allLines.join('\n')}\n}\n`;
@@ -1011,7 +1173,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
 
   const structuredCode = tryEmitStructuredForward(normIr);
   if (structuredCode) {
-    return { code: structuredCode, usedStateMachine: false, isLegacyStub: false };
+    return { code: rewriteLuaGlobals(structuredCode), usedStateMachine: false, isLegacyStub: false };
   }
 
   // Fallback: deterministic basic-block state machine (for genuine backward loops / overlapping DAGs)
@@ -1023,7 +1185,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
     if (n.kind === 'localDecl') localDeclCounts.set(n.name, (localDeclCounts.get(n.name) ?? 0) + 1);
   }
   for (const v of hoistedVars) {
-    if (preambleNames.has(v)) continue;
+    if (preambleNames.has(v) || isLuaGlobalName(v)) continue;
     preambleNames.add(v);
     preambleLines.push(`  let ${v}: number = 0;`);
   }
@@ -1122,5 +1284,5 @@ ${caseStrs.join('\n')}
   }
 }
 `;
-  return { code, usedStateMachine: true, isLegacyStub: false };
+  return { code: rewriteLuaGlobals(code), usedStateMachine: true, isLegacyStub: false };
 }

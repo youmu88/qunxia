@@ -1,4 +1,5 @@
 import type { ModVideoOptions, ModVideoOutcome, RoleInstance, StoryBridgeHost } from './types';
+import { createJyx2Compat, installJyx2GlobalShims } from './jyx2Compat';
 import { t } from '../core/i18n';
 
 /** How a fight ended, as the story / dynamic battle APIs report it. */
@@ -289,6 +290,11 @@ export interface StoryContext {
 
   /** Invoke a custom API registered via `jyx3.api.register(...)`. */
   callApi: <T = unknown>(name: string, ...args: unknown[]) => Promise<T>;
+
+  /** Legacy JYX2 Lua API namespace (see `src/sdk/jyx2Compat.ts`). */
+  jyx2?: Record<string, (...args: any[]) => any>;
+  /** Shared Lua-style globals read/written by legacy Lua story scripts (`GLOBAL_*`, `TRANS`, ...). */
+  luaGlobals?: Record<string, any>;
 }
 
 /**
@@ -306,6 +312,10 @@ export function createStoryContext(
     ) => TRes;
     hasHook?: (hookName: string) => boolean;
     callCustomApi?: (name: string, args: unknown[]) => Promise<unknown>;
+    /** Shared Lua globals for legacy Lua scripts (persist for the whole play session). */
+    luaGlobals?: Record<string, any>;
+    /** Look up rows of one of the mod's custom data tables (`v1cfg_item`, ...). */
+    getTableRows?: (tableId: string) => Array<Record<string, unknown>> | undefined;
   }
 ): StoryContext {
   const runBridge = <TCtx extends Record<string, unknown>, TRes>(
@@ -389,7 +399,7 @@ export function createStoryContext(
     setBool: (k, v) => host.setFlagInt(String(k), v ? 1 : 0),
   };
 
-  return {
+  const ctxObj: StoryContext = {
     get sceneId() {
       return host.currentSceneId;
     },
@@ -694,4 +704,9 @@ export function createStoryContext(
       return (await opts.callCustomApi(name, args)) as T;
     },
   };
+
+  ctxObj.luaGlobals = opts?.luaGlobals ?? {};
+  ctxObj.jyx2 = createJyx2Compat(ctxObj, { getTableRows: opts?.getTableRows });
+  installJyx2GlobalShims(ctxObj, { getTableRows: opts?.getTableRows });
+  return ctxObj;
 }
