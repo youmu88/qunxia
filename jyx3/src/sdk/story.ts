@@ -179,8 +179,8 @@ export interface StoryContext {
   // Items & Inventory
   addItem: (itemId: number, count?: number) => void;
   addItemWithoutHint: (itemId: number, count?: number) => void;
-  haveItem: (itemId: number) => boolean;
-  haveItemBool: (itemId: number) => boolean;
+  haveItem: (itemId: number, count?: number) => boolean;
+  haveItemBool: (itemId: number, count?: number) => boolean;
   useItem: (itemId: number) => boolean;
   npcGetItem: (roleId: number, itemId: number, count?: number) => void;
   roleUseItem: (roleId: number, itemId: number) => void;
@@ -560,8 +560,8 @@ export function createStoryContext(
       if ((resolved as { cancel?: boolean }).cancel) return;
       host.addItem(Number(resolved.itemId) || 0, Number(resolved.count) || 0, Boolean(resolved.showHint));
     },
-    haveItem: (itemId) => host.haveItem(Number(itemId) || 0),
-    haveItemBool: (itemId) => host.haveItem(Number(itemId) || 0),
+    haveItem: (itemId, count = 1) => host.haveItem(Number(itemId) || 0, Number(count) || 1),
+    haveItemBool: (itemId, count = 1) => host.haveItem(Number(itemId) || 0, Number(count) || 1),
     useItem: (itemId) => host.useItemMatch(Number(itemId) || 0),
     npcGetItem: (roleId, itemId, count = 1) =>
       host.npcGetItem(Number(roleId) || 0, Number(itemId) || 0, Number(count) || 1),

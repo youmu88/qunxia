@@ -383,7 +383,14 @@ function translateExpr(raw: string, zeroBasedArrays: Set<string>): string {
     { token: '>', tsOp: '>' },
   ]);
   if (cmpSplit) {
-    return `${translateExpr(cmpSplit.left, zeroBasedArrays)} ${cmpSplit.tsOp} ${translateExpr(cmpSplit.right, zeroBasedArrays)}`;
+    let l = translateExpr(cmpSplit.left, zeroBasedArrays);
+    let r = translateExpr(cmpSplit.right, zeroBasedArrays);
+    // Lua `not a == b` parses as `(not a) == b` (unary `not` binds tighter than `==`), so a
+    // boolean is compared with a number — always false, same as Lua — but TypeScript rejects the
+    // comparison (TS2367). Cast the negated side so the generated script still type-checks.
+    if (/^not\b/.test(cmpSplit.left.trim())) l = `(${l} as unknown as number)`;
+    if (/^not\b/.test(cmpSplit.right.trim())) r = `(${r} as unknown as number)`;
+    return `${l} ${cmpSplit.tsOp} ${r}`;
   }
   const concatSplit = splitBinary(expr, [{ token: '..', tsOp: '+' }]);
   if (concatSplit) {
@@ -610,6 +617,7 @@ const LUA_GLOBAL_NAMES = new Set<string>([
   'GLOBAL_TZ_ROLES',
   'NX_TALK',
   'NUM_TEXT',
+  'ROLE_BATTLE_ONCE_EXCEPT',
   'ROLE_BATTLE_ONCE_IDS',
   'SAVE_S_LEVEL',
   'S_ITEM',
@@ -793,6 +801,16 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
       ir.push({ kind: 'stmt', code: `${exprTs};` });
     }
   }
+
+  // Lua `local` variables are mutable: locals that are reassigned must be emitted as `let`
+  // (a `const` makes the generated module fail type-checking), and empty table literals
+  // (`{}` → `[]`) need an explicit `any[]` annotation or TS infers `never[]`.
+  const reassignedLocals = new Set<string>();
+  for (const n of ir) {
+    if (n.kind === 'assign' && declaredVars.has(n.name)) reassignedLocals.add(n.name);
+  }
+  const formatLocalDecl = (name: string, expr: string): string =>
+    `${reassignedLocals.has(name) ? 'let' : 'const'} ${name}${expr === '[]' ? ': any[]' : ''} = ${expr};`;
 
   const hasLabels = ir.some((n) => n.kind === 'label' || n.kind === 'goto' || n.kind === 'ifGoto');
 
@@ -1003,11 +1021,11 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
     const bodyLines: string[] = [];
     for (const v of hoistedVars) {
       if (isLuaGlobalName(v)) continue;
-      bodyLines.push(`  let ${v}: number = 0;`);
+      bodyLines.push(`  let ${v}: any = 0;`);
     }
     for (const n of normIr) {
       if (n.kind === 'return') bodyLines.push('  return;');
-      else if (n.kind === 'localDecl') bodyLines.push(`  const ${n.name} = ${n.expr};`);
+      else if (n.kind === 'localDecl') bodyLines.push(`  ${formatLocalDecl(n.name, n.expr)}`);
       else if (n.kind === 'assign') bodyLines.push(`  ${n.name} = ${n.expr};`);
       else if (n.kind === 'stmt') bodyLines.push(`  ${n.code}`);
     }
@@ -1083,7 +1101,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
             hoistedLocals.add(n.name);
             out.push(`${indent}${n.name} = ${n.expr};`);
           } else {
-            out.push(`${indent}const ${n.name} = ${n.expr};`);
+            out.push(`${indent}${formatLocalDecl(n.name, n.expr)}`);
           }
           i++;
           continue;
@@ -1198,7 +1216,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
     const pre: string[] = [];
     for (const v of hoistedVars) {
       if (isLuaGlobalName(v)) continue;
-      pre.push(`  let ${v}: number = 0;`);
+      pre.push(`  let ${v}: any = 0;`);
     }
     for (const v of hoistedLocals) pre.push(`  let ${v}: any;`);
     const allLines = [...pre, ...bodyLines];
@@ -1221,7 +1239,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
   for (const v of hoistedVars) {
     if (preambleNames.has(v) || isLuaGlobalName(v)) continue;
     preambleNames.add(v);
-    preambleLines.push(`  let ${v}: number = 0;`);
+    preambleLines.push(`  let ${v}: any = 0;`);
   }
 
   const labelToId = new Map<string, number>();
@@ -1258,8 +1276,9 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
     if (n.kind === 'localDecl' && !seenFirstLabel && currentBlock.id === 0 && currentBlock.lines.length === 0) {
       if (!preambleNames.has(n.name)) {
         preambleNames.add(n.name);
-        const kw = (localDeclCounts.get(n.name) ?? 0) > 1 ? 'let' : 'const';
-        preambleLines.push(`  ${kw} ${n.name} = ${n.expr};`);
+        const kw =
+          (localDeclCounts.get(n.name) ?? 0) > 1 || reassignedLocals.has(n.name) ? 'let' : 'const';
+        preambleLines.push(`  ${kw} ${n.name}${n.expr === '[]' ? ': any[]' : ''} = ${n.expr};`);
       } else {
         currentBlock.lines.push(`${n.name} = ${n.expr};`);
       }

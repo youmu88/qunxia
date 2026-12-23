@@ -202,6 +202,31 @@ function detachBorrowedEventTargets(scenes: ModPackage['scenes'], sceneDir: stri
   return detached;
 }
 
+/**
+ * jyx2 的 `jyx2_ReplaceSceneObject(scene, path, state)` 走 `GameObject.Find("Level/" + path)`：
+ * 一条层级路径只命中一个节点（同名节点也只管第一个）。V1 场景 meta 里多个事件常共用同一条
+ * `targetNodePaths`（例: 河洛客栈 17/18/19 三个「丐帮弟子」）；网页引擎按路径匹配 NPC，会把同名
+ * NPC 一起藏掉（2008 藏小乞丐时连 2010 的入口也一起没了，剧情卡死）。
+ * 这里对齐原版单对象语义：同一条路径只留给最先出现（meta.events 顺序）的那一个 NPC。
+ */
+function dedupeSharedTargetPaths(scenes: ModPackage['scenes']): number {
+  let stripped = 0;
+  for (const sc of scenes) {
+    const claimed = new Set<string>();
+    for (const npc of sc.npcs) {
+      const paths = npc.targetNodePaths;
+      if (!paths || paths.length === 0) continue;
+      const remain = paths.filter((p) => !claimed.has(p));
+      for (const p of remain) claimed.add(p);
+      if (remain.length === paths.length) continue;
+      if (remain.length === 0) delete npc.targetNodePaths;
+      else npc.targetNodePaths = remain;
+      stripped++;
+    }
+  }
+  return stripped;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const jyx3Root = process.cwd();
@@ -269,6 +294,8 @@ async function main(): Promise<void> {
 
   const detached = detachBorrowedEventTargets(pkg.scenes, sceneDir);
   if (detached) console.log(`  triggers detached from another trigger's NPC node: ${detached}`);
+  const dedupedPaths = dedupeSharedTargetPaths(pkg.scenes);
+  if (dedupedPaths) console.log(`  shared npc targetNodePaths deduped (keep first): ${dedupedPaths}`);
 
   // Every V1 config table, all columns (compat layer), replacing same-named partial tables.
   const full = buildFullConfigTables(await loadV1ConfigTablesRaw(configDir));

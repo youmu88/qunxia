@@ -3217,11 +3217,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             get().pushToast(tr('失去【{val}】 × {num}', { val: itemDef?.name ? tMod(itemDef.name) : tr('物品{sid}', { sid }), num: Math.abs(count) }), 'info');
           }
         },
-        haveItem: (itemId) => {
+        haveItem: (itemId, count = 1) => {
           const sid = String(itemId);
+          const need = Math.max(1, Number(count) || 1);
           const moneyItemId = get().activeMod.jyx2Meta?.moneyItemId ?? '174';
-          if (sid === moneyItemId) return (get().runtime?.silver ?? 0) > 0;
-          return Boolean(get().runtime?.inventory.some((i) => i.itemId === sid && i.count > 0));
+          if (sid === moneyItemId) return (get().runtime?.silver ?? 0) >= need;
+          return (get().runtime?.inventory.find((i) => i.itemId === sid)?.count ?? 0) >= need;
         },
         useItemMatch: (itemId) => {
           return ctx.useItemId === String(itemId);

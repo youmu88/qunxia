@@ -537,6 +537,7 @@ export function createJyx2Compat(
     g.S_ITEM = (jy.LoadAdditionTable as AnyFn)('S_ITEM') ?? {};
     g.GLOBAL_ROLE_BATTLE_ONCE = 0;
     g.ROLE_BATTLE_ONCE_IDS = {};
+    g.ROLE_BATTLE_ONCE_EXCEPT = {};
     g.GLOBAL_BATTLE_LAST_USE_SKILLID = {};
     (jy.refreshConsleShow as AnyFn)();
   };

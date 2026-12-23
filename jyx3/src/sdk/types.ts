@@ -189,7 +189,7 @@ export interface StoryBridgeHost {
   waitSeconds: (sec: number) => Promise<void>;
 
   addItem: (itemId: number, count: number, showHint: boolean) => void;
-  haveItem: (itemId: number) => boolean;
+  haveItem: (itemId: number, count?: number) => boolean;
   useItemMatch: (itemId: number) => boolean;
 
   join: (roleId: number, showHint: boolean) => void;
