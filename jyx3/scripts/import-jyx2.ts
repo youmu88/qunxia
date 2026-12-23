@@ -5,7 +5,12 @@ import { LuaFactory } from 'wasmoon';
 import { validateMod } from '../src/core/mod/validateMod';
 import { applyRoguelikeTsScripts } from '../src/data/roguelikeTsScripts';
 import { transpileLuaEventToTs } from './luaToTsTranspiler';
-import { assignRoamingShopEvents, dedupeChestIds, makeSlotTriggersRepeatable } from './jyx2ImportFixups';
+import {
+  assignRoamingShopEvents,
+  dedupeChestIds,
+  makeSlotTriggersRepeatable,
+  wireOrphanScripts,
+} from './jyx2ImportFixups';
 import { resolveModRules } from '../src/core/rules/modRules';
 import type {
   BattleDef,
@@ -2337,8 +2342,9 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
   const chestIdsRenamed = dedupeChestIds(scenes);
   const triggersMadeRepeatable = makeSlotTriggersRepeatable(scenes);
   const roamingShopEvents = assignRoamingShopEvents(scenes, shops, luaScripts);
+  const orphanScriptsWired = wireOrphanScripts(scenes, luaScripts);
   console.log(
-    `[Import ${opts.modFolder}] fixups: ${chestIdsRenamed} duplicate chest ids, ${triggersMadeRepeatable} once-triggers, ${roamingShopEvents} roaming shop events`
+    `[Import ${opts.modFolder}] fixups: ${chestIdsRenamed} duplicate chest ids, ${triggersMadeRepeatable} once-triggers, ${roamingShopEvents} roaming shop events, ${orphanScriptsWired} orphan scripts wired`
   );
 
   const moneyId = settingsMap.get('MONEY_ID') ?? '174';

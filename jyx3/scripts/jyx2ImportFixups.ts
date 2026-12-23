@@ -90,3 +90,111 @@ export function assignRoamingShopEvents(
   }
   return changed;
 }
+
+type SceneNpc = SceneDef['npcs'][number];
+
+/** 剧本里第一个非 0 的角色号 = 这个剧本主要跟谁说话（0 是主角，不算宿主）。 */
+function mainCharacterId(code: string): string | null {
+  for (const m of code.matchAll(/\b(?:Talk|Join|Leave|InTeam|AskJoin)\(\s*(\d+)/g)) {
+    if (m[1] !== '0') return m[1];
+  }
+  return null;
+}
+
+/**
+ * 没有入口的剧本补链。审计（`qx-r18-audit.mjs`）在 1527 个剧本里量出 273 个谁都没引用，
+ * 玩家永远走不到。其中两类能无歧义地补回来：
+ *
+ * 1. **用道具问答链的链头**。南贤（武道大会）和北丑各带 49 条提示，本体形如
+ *    `if not UseItem(186) then return end; AddItemWithoutHint(186,-1); Talk(73,"…"); Add3EventNum(-2,0,0,1,-1)`。
+ *    `Add3EventNum` 的增量作用在事件号上（`addLegacyEventDelta`：delta≥0 即 current+delta），
+ *    所以每用一次智慧果就把槽位指向下一条：702→703→…→750（「我已经没有东西教你了」）。
+ *    源 meta 里南贤的槽三个事件号全是 -1，链头没挂上去 ⇒ 整条链 49 条全部触发不到。
+ *    链头判据：本体含 `UseItem(n)` 守卫 + `Add3EventNum`，且前一号剧本不是链身（说明它另有入口）。
+ *
+ * 2. **普通对话孤儿**。剧本的主要角色在全部场景里有且仅有一个「三个事件入口全空」的人形
+ *    实体时，挂接没有歧义，补成它的交互事件。候选多于一个就跳过 —— 宁可留空也不挂错。
+ *
+ * 返回改动的实体数。
+ */
+export function wireOrphanScripts(scenes: SceneDef[], luaScripts: Record<string, string>): number {
+  const ids = Object.keys(luaScripts)
+    .map(Number)
+    .filter((n) => Number.isFinite(n))
+    .sort((a, b) => a - b);
+  const idSet = new Set(ids);
+  const isChainBody = (n: number): boolean => {
+    const code = luaScripts[String(n)];
+    return code !== undefined && /\bUseItem\(\s*\d+\s*\)/.test(code) && /\bAdd3EventNum\(/.test(code);
+  };
+
+  // 已被引用的剧本号：剧本之间写槽 / 自增 / 直跑里出现的号（宁可多算，少挂几个）
+  const referenced = new Set<string>();
+  for (const code of Object.values(luaScripts)) {
+    for (const m of code.matchAll(/\b(?:RyModifyEvent|Add3EventNum|UseLuaScript)\(([^)]*)\)/g)) {
+      for (const n of m[1].match(/-?\d+/g) ?? []) if (Number(n) > 0) referenced.add(n);
+    }
+  }
+
+  const npcsByChar = new Map<string, SceneNpc[]>();
+  for (const scene of scenes) {
+    for (const npc of scene.npcs) {
+      const cid = String(npc.characterId ?? '');
+      if (!cid) continue;
+      if (!npcsByChar.has(cid)) npcsByChar.set(cid, []);
+      npcsByChar.get(cid)!.push(npc);
+    }
+  }
+
+  const claimed = new Set<SceneNpc>();
+  /** 已有事件数：越小说明越是「纯宿主位」，多个候选时用它择优。 */
+  const eventCount = (n: SceneNpc) => [n.eventId, n.useItemEventId, n.enterEventId].filter(Boolean).length;
+  const claim = (
+    cid: string,
+    field: 'eventId' | 'useItemEventId',
+    scriptId: number,
+    free: (n: SceneNpc) => boolean,
+    /** true = 候选必须唯一（宁缺勿滥）；false = 取最空的一个（链头必须有宿主，否则整条链都死） */
+    unique: boolean
+  ): boolean => {
+    const cands = (npcsByChar.get(cid) ?? []).filter((n) => !claimed.has(n) && free(n));
+    if (!cands.length) return false;
+    if (cands.length > 1) {
+      if (unique) return false;
+      // 同分取 id 小的，保证每次导入结果一致
+      cands.sort((a, b) => eventCount(a) - eventCount(b) || String(a.id).localeCompare(String(b.id)));
+    }
+    cands[0][field] = `lua:${scriptId}`;
+    claimed.add(cands[0]);
+    return true;
+  };
+
+  let changed = 0;
+  const done = new Set<number>();
+
+  // (1) 问答链链头 → 该角色某个「对道具使用」入口还空着的实体
+  for (const n of ids) {
+    if (!isChainBody(n)) continue;
+    if (idSet.has(n - 1) && isChainBody(n - 1)) continue;
+    const cid = mainCharacterId(luaScripts[String(n)]);
+    if (!cid) continue;
+    if (claim(cid, 'useItemEventId', n, (x) => !x.useItemEventId, false)) {
+      done.add(n);
+      changed++;
+    }
+  }
+
+  // (2) 普通对话孤儿 → 三入口全空的唯一实体
+  for (const n of ids) {
+    const key = String(n);
+    if (referenced.has(key) || done.has(n) || isChainBody(n)) continue;
+    const cid = mainCharacterId(luaScripts[key]);
+    if (!cid) continue;
+    if (claim(cid, 'eventId', n, (x) => !x.eventId && !x.useItemEventId && !x.enterEventId, true)) {
+      done.add(n);
+      changed++;
+    }
+  }
+
+  return changed;
+}
