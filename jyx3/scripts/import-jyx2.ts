@@ -1454,6 +1454,14 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
     if (list) list.push(c.id);
     else charIdsByPortrait.set(portrait, [c.id]);
   }
+  const charIdsByName = new Map<string, string[]>();
+  for (const c of characters) {
+    const name = (c.name ?? '').trim();
+    if (!name) continue;
+    const list = charIdsByName.get(name);
+    if (list) list.push(c.id);
+    else charIdsByName.set(name, [c.id]);
+  }
 
   // Build map lookups
   const mapById = new Map<string, Record<string, unknown>>();
@@ -1654,21 +1662,33 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
         (hasInteractive ? luaScripts[ev.interactiveEventId] : undefined) ??
         (hasUseItem ? luaScripts[ev.useItemEventId] : undefined);
       const info = inferEntityFromLua(luaCode, charSet);
-      if (info.kind === 'npc' && info.characterId !== '0') {
-        const rawNodePath = ev.targetNodePaths?.[0] ?? '';
-        const hint =
-          rawNodePath.includes('/NPC/') || rawNodePath.includes('/Dynamic/')
-            ? (rawNodePath.split('/').pop() ?? '')
-                .replace(/\s*\(\d+\)\s*$/, '')
-                .replace(/\d+$/, '')
-                .trim()
-            : '';
-        info.characterId = resolveStoryCharacterId(
-          info.characterId,
-          hint || undefined,
-          charsById,
-          charIdsByPortrait
-        );
+      const rawNodePath = ev.targetNodePaths?.[0] ?? '';
+      const nodeHint =
+        rawNodePath.includes('/NPC/') || rawNodePath.includes('/Dynamic/')
+          ? (rawNodePath.split('/').pop() ?? '')
+              .replace(/\s*\(\d+\)\s*$/, '')
+              .replace(/\d+$/, '')
+              .trim()
+          : '';
+      if (info.kind === 'object' && rawNodePath.includes('/NPC/')) {
+        // V1 场景里大量摆在 Level/NPC/ 下的人形节点不挂任何交互事件（剧情站桩/摆设），
+        // 脚本里没有 Talk() 可供推断就会被判成 object、运行时渲染成石碑。挂在 /NPC/ 下的就是人。
+        info.kind = 'npc';
+      }
+      if (info.kind === 'npc') {
+        if (info.characterId !== '0') {
+          info.characterId = resolveStoryCharacterId(
+            info.characterId,
+            nodeHint || undefined,
+            charsById,
+            charIdsByPortrait
+          );
+        }
+        // 角色表按名字兜底：无事件的人形节点没有 story id，肖像映射错的也能被节点名纠回来。
+        if (nodeHint && charsById.get(info.characterId)?.name !== nodeHint) {
+          const namedIds = charIdsByName.get(nodeHint);
+          if (namedIds?.length) info.characterId = namedIds[0];
+        }
       }
       const charDef = characters.find((c) => c.id === info.characterId);
 
