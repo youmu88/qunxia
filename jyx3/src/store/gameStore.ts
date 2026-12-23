@@ -4009,9 +4009,15 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           if (matchedNpcs.length === 0 && cleanObjPath.startsWith('NPC/')) {
             const leaf = cleanObjPath.slice(cleanObjPath.lastIndexOf('/') + 1);
             const base = leaf.split('-')[0];
+            const npcs = scDef?.npcs ?? [];
+            // 场景里的 NPC 名常带序号后缀（脚本写 `NPC/阿紫`，场景实体叫 `阿紫2`）：
+            // 精确名 → 去后缀名 → 前缀名（取最短的一个），逐级兜底。
             const byName =
-              scDef?.npcs.find((n) => n.displayName === leaf) ??
-              (base !== leaf ? scDef?.npcs.find((n) => n.displayName === base) : undefined);
+              npcs.find((n) => n.displayName === leaf) ??
+              (base !== leaf ? npcs.find((n) => n.displayName === base) : undefined) ??
+              npcs
+                .filter((n) => (n.displayName ?? '').startsWith(leaf))
+                .sort((a, b) => (a.displayName ?? '').length - (b.displayName ?? '').length)[0];
             if (byName) matchedNpcs = [byName];
           }
           set((s) => {

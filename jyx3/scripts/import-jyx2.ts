@@ -89,7 +89,64 @@ interface ExportedMetaJson {
   }>;
   battleCells?: Array<{ gx: number; gz: number; x: number; y: number; z: number }>;
   dynamicMarkers?: Array<{ path: string; name: string; x: number; y: number; z: number; rotY: number }>;
+  /**
+   * V1.x bundle 场景里的「剧情节点」：`Level/NPC/*`、`Level/Dynamic/*` 的直接子节点。
+   * 剧本用 `jyx2_ReplaceSceneObject("", "NPC/黄蓉", "1")` / `jyx2_SwitchRoleAnimation(...)`
+   * 按节点名开关角色，而这些节点往往不挂 GameEvent（因此不在 `events[]` 里）。
+   * `active` = Unity 层级里的 active 状态，决定 `hiddenByDefault`。
+   */
+  storyNodes?: Array<{
+    name: string;
+    group: 'NPC' | 'Dynamic';
+    x: number;
+    y: number;
+    z: number;
+    active: boolean;
+  }>;
   navMesh?: { vertices: number[]; indices: number[] } | null;
+}
+
+/**
+ * bundle patch 型 meta（诗酒新增场景 84~94，没借到 GLB）只有
+ * events/portals/chests/spawns/storyNodes，缺 bounds/ambient/fog 等全量字段；
+ * 下游多处直接读 `meta.bounds.max` / `meta.ambient.sky`，这里统一补齐默认值，
+ * bounds 由剧情节点/事件/出生点的位置包络推定。
+ */
+function normalizeExportedMeta(meta: ExportedMetaJson): ExportedMetaJson {
+  const pts: Array<{ x: number; z: number }> = [
+    ...(meta.storyNodes ?? []),
+    ...(meta.spawns ?? []),
+    ...(meta.events ?? []),
+    ...(meta.portals ?? []),
+  ].filter((p) => Number.isFinite(p.x) && Number.isFinite(p.z));
+  const bounds =
+    meta.bounds ??
+    (pts.length
+      ? {
+          min: {
+            x: Math.min(...pts.map((p) => p.x)) - 8,
+            y: 0,
+            z: Math.min(...pts.map((p) => p.z)) - 8,
+          },
+          max: {
+            x: Math.max(...pts.map((p) => p.x)) + 8,
+            y: 12,
+            z: Math.max(...pts.map((p) => p.z)) + 8,
+          },
+        }
+      : { min: { x: -24, y: 0, z: -24 }, max: { x: 24, y: 12, z: 24 } });
+  return {
+    ...meta,
+    isWorldMap: meta.isWorldMap ?? false,
+    isBattle: meta.isBattle ?? false,
+    bounds,
+    events: meta.events ?? [],
+    portals: meta.portals ?? [],
+    spawns: meta.spawns ?? [],
+    chests: meta.chests ?? [],
+    ambient: meta.ambient ?? { sky: '#d9cbb8', equator: '#d9cbb8', ground: '#6b5a44', intensity: 1 },
+    fog: meta.fog ?? { enabled: true, color: '#cfc4b0', density: 0.012, start: 20, end: 120 },
+  };
 }
 
 function resolveExactSceneStem(sceneDir: string, sceneFile: string): string {
@@ -1182,6 +1239,8 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
   // Names collected from scene NPC nodes (node path leaf → story id) when the MOD's own
   // ModSetting carries no StoryIdNameFixes (V1 workshops don't).
   const derivedStoryNames: Record<string, string> = {};
+  /** meta.storyNodes 补全出来的剧情节点总数（跨场景累计，仅用于日志）。 */
+  let storyNodeTotals = 0;
 
   // Load Lua scripts
   const luaScripts: Record<string, string> = {};
@@ -1504,10 +1563,18 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
     const rawSceneFile = String(m.MapScene ?? '');
     const exactStem = resolveExactSceneStem(modSceneDir, rawSceneFile);
     exactStemByMapId.set(mapId, exactStem);
-    const glbDiskPath = path.join(modSceneDir, `${exactStem}.glb`);
     const metaDiskPath = path.join(modSceneDir, `${exactStem}.meta.json`);
-    if (fs.existsSync(glbDiskPath) && fs.existsSync(metaDiskPath)) {
-      metaByMapId.set(mapId, JSON.parse(fs.readFileSync(metaDiskPath, 'utf-8')) as ExportedMetaJson);
+    const hasMeta = fs.existsSync(metaDiskPath);
+    // meta 与 GLB 解耦：诗酒新增场景（84~94）没借到 GLB，但 bundle 提取出了 meta
+    // （events/portals/storyNodes），照样要加载——否则这些场景的剧情节点与事件会整片丢失。
+    // 是否真 3D 仍由 GLB 是否存在决定（见 hasReal3d）。
+    if (hasMeta) {
+      metaByMapId.set(
+        mapId,
+        normalizeExportedMeta(
+          JSON.parse(fs.readFileSync(metaDiskPath, 'utf-8')) as ExportedMetaJson
+        )
+      );
     }
   }
   const worldMeta = metaByMapId.get(worldMapSceneId) ?? null;
@@ -1523,7 +1590,9 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
     const isWorld = tags.includes('WORLDMAP');
 
     const exportedMeta: ExportedMetaJson | null = metaByMapId.get(mapId) ?? null;
-    const hasReal3d = Boolean(exportedMeta);
+    const hasReal3d = Boolean(
+      exportedMeta && fs.existsSync(path.join(modSceneDir, `${sceneFile}.glb`))
+    );
 
     if (hasReal3d) real3dScenesCount += 1;
 
@@ -1779,6 +1848,65 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
           targetNodePaths: ev.targetNodePaths,
         });
       }
+    }
+
+    // ── 剧情节点补全（V1.x bundle 场景）─────────────────────────────────────
+    // 剧本里大量 `jyx2_ReplaceSceneObject("", "NPC/黄蓉", "1")` / `jyx2_SwitchRoleAnimation(...)`
+    // 按**节点名**开关角色与物件，而这些节点在场景 meta 里多半不挂 GameEvent（光明顶 28 个事件
+    // 对象之外还有 98 个 `Level/NPC/*` 直接子节点：黄蓉、六大派弟子、周芷若…），于是这些请求
+    // 全部落空 → 「对着空气说话」。bundle 提取器已把它们写进 `meta.storyNodes[]`，这里补成场景
+    // 实体：节点在 GLB 里存在就驱动 baked 节点可见性；不存在时 `isNpcBakedInGlb` 返回 false，
+    // 引擎改用角色自己的模型渲染（有位置、有名有姓，不再是空气）。
+    // 只补剧本真正引用过的节点，避免把 Post Process / Door_1 这类摆设也塞进场景。
+    const cleanNodePath = (p: string) =>
+      p
+        .replace(/^Level\//, '')
+        .replace(/\s*\(\d+\)\s*$/, '')
+        .trim();
+    const scriptNodeRefs = new Set<string>();
+    for (const code of Object.values(luaScripts)) {
+      for (const m of String(code).matchAll(/["']((?:NPC|Dynamic)\/[^"']+)["']/g)) {
+        scriptNodeRefs.add(cleanNodePath(m[1]));
+      }
+    }
+    const coveredNodePaths = new Set<string>();
+    for (const n of npcs) for (const p of n.targetNodePaths ?? []) coveredNodePaths.add(cleanNodePath(p));
+    for (const c of chests) for (const p of c.targetNodePaths ?? []) coveredNodePaths.add(cleanNodePath(p));
+    for (const t of triggers)
+      for (const p of (t as { targetNodePaths?: string[] }).targetNodePaths ?? [])
+        coveredNodePaths.add(cleanNodePath(p));
+
+    let storyNodeAdded = 0;
+    for (const sn of exportedMeta?.storyNodes ?? []) {
+      const leaf = sn.name.replace(/\s*\(\d+\)\s*$/, '').trim();
+      if (!leaf) continue;
+      const nodePath = `Level/${sn.group}/${leaf}`;
+      const norm = cleanNodePath(nodePath);
+      if (coveredNodePaths.has(norm)) continue;
+      if (!scriptNodeRefs.has(norm)) continue;
+      const characterId =
+        charIdsByName.get(leaf)?.[0] ??
+        charIdsByName.get(leaf.replace(/\d+$/, ''))?.[0] ??
+        charIdsByName.get(leaf.split('-')[0])?.[0] ??
+        '0';
+      npcs.push({
+        id: `npc_${mapId}_st${storyNodeAdded}`,
+        characterId,
+        displayName: leaf,
+        position: toLocal(sn.x, sn.y, sn.z),
+        rotY: 0,
+        entityKind: sn.group === 'NPC' ? 'npc' : 'object',
+        interactRadius: 2.8,
+        hiddenByDefault: !sn.active,
+        embeddedInScene: hasReal3d,
+        targetNodePaths: [nodePath],
+      });
+      coveredNodePaths.add(norm);
+      storyNodeAdded += 1;
+    }
+    if (storyNodeAdded > 0) {
+      storyNodeTotals += storyNodeAdded;
+      console.log(`  [StoryNodes] scene ${mapId}: +${storyNodeAdded} 剧情节点`);
     }
 
     // Parse TransportToMap string (e.g. "Leave:1000,Leave2:13")

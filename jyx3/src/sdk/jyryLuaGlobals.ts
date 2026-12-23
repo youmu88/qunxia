@@ -683,6 +683,8 @@ export const JYRY_LUA_GLOBAL_DEFAULTS: Record<string, unknown> = {
 export function createJyRyLuaGlobals(): Record<string, unknown> {
   const g = JSON.parse(JSON.stringify(JYRY_LUA_GLOBAL_DEFAULTS)) as Record<string, unknown>;
   g.GLOBAL_S_LEVEL ??= 0;
+  // 试炼塔存档层数：在 rySManager.lua:3 声明（不在 ryConstants.lua 里，所以不在自动生成的默认值表中）。
+  g.SAVE_S_LEVEL ??= 0;
   g.GLOBAL_LQ_COUNT ??= 0;
   g.GLOBAL_S_JY_ADD_COUNT ??= 0;
   g.GLOBAL_S_MAX_LEVEL ??= 110;

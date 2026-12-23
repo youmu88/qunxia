@@ -1,5 +1,7 @@
 import type { StoryContext } from './story';
 import { RY_LINE_INIT_OPS, RY_LINE5_BOSS_OPS } from './jyRyLineInitData';
+import { resolveModAssetUrlSync } from '../assets/assetResolver';
+import { withBasePath } from '../platform/basePath';
 
 /**
  * Runtime compatibility layer for the legacy JYX2 Lua story API (workshop mods such as
@@ -69,6 +71,13 @@ export function createJyx2Compat(
     Name: typeof v,
     GetMethod: () => () => undefined,
   });
+  // 同一个反射用法还差两个名字（92111 大地图传送）：xlua.tofunction 把 MethodInfo 变成可调用值，
+  // func 负责「实例.方法(参数)」。网页版没有 xlua，给不抛错的真实现，让脚本安静走完。
+  jy['xlua.tofunction'] = (m: unknown) => (typeof m === 'function' ? m : undefined);
+  jy.func = (self: unknown, name: unknown, ...rest: unknown[]) => {
+    const fn = (self as Record<string, unknown> | null | undefined)?.[luaStr(name)];
+    return typeof fn === 'function' ? (fn as AnyFn).apply(self, rest) : undefined;
+  };
   jy.pairs = (t: unknown) => t ?? [];
   jy['table.insert'] = (t: any, ...vals: any[]) => {
     if (Array.isArray(t)) t.push(...vals);
@@ -465,8 +474,35 @@ export function createJyx2Compat(
   };
 
   // ------------------------------------------------------------- Video / minigames
+  /**
+   * 过场视频是否存在。诗酒工坊包的两个 UnityFS bundle（jy_ry_mod / jy_ry_maps）里
+   * 一个 MovieTexture/VideoClip 都没有，25 处 `Video/<名字>.mp4` 全是空引用；
+   * 照播会每次闪一屏黑罩。探一次记一次；探测本身失败（无 fetch/网络异常）按「存在」处理，
+   * 不把真视频吞掉。
+   */
+  const videoAssetCache = new Map<string, boolean>();
+  const hasVideoAsset = async (raw: string): Promise<boolean> => {
+    const cached = videoAssetCache.get(raw);
+    if (cached !== undefined) return cached;
+    let ok = true;
+    try {
+      const url = withBasePath(resolveModAssetUrlSync(raw) || raw);
+      const res = await fetch(url, { method: 'HEAD' });
+      ok = res.ok;
+    } catch {
+      ok = true;
+    }
+    videoAssetCache.set(raw, ok);
+    return ok;
+  };
   jy.PlayMP4 = async (path: unknown) => {
-    await ctx.playVideo(String(path ?? ''));
+    const p = String(path ?? '').trim();
+    if (!p) return;
+    if (!(await hasVideoAsset(p))) {
+      log('PlayMP4: 过场视频资产缺失，已跳过 ' + p);
+      return;
+    }
+    await ctx.playVideo(p);
   };
   jy.ryshuanxiu_start = () => {
     log('ryshuanxiu_start: 双修小游戏（Unity UI）在网页版不可用，已跳过');
