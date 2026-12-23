@@ -3067,9 +3067,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           await new Promise<void>((resolve) => {
             set({
               ending: {
-                title: tr('十四天书归位 · 功德圆满'),
-                summary:
-                  tr('你集齐十四部天书，击败江湖群雄登上武林至高殿堂，一段传奇终于落幕！'),
+                title: tr('江湖路远 · 此章完结'),
+                summary: tr('一段江湖故事在此告一段落。'),
                 endingKind: 'good',
                 resolve,
               },

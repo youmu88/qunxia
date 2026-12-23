@@ -256,6 +256,7 @@ async function main(): Promise<void> {
       luaFilePattern: /^ka\d+\.lua$/i,
       sceneDir: sceneDir || path.join(outDir, '__no_scenes__'),
       sceneUrlPrefix: '/assets/jyx2-3d/scenes/jyx2/',
+      sceneMetaUrlPrefix: `/assets/jyx2-3d/scenes/${modId}/`,
       skipScriptTranspile: true,
     },
   });
@@ -459,6 +460,21 @@ async function main(): Promise<void> {
   };
   if (sceneDir) copyTree(sceneDir, path.join('assets', 'scenes'));
   if (assetsDir) copyTree(assetsDir, 'assets');
+
+  // Exported metas drive runtime portals/chests/nav/events. The GLBs stay in the shared jyx2 asset
+  // pool, but each MOD's metas are published under its own URL prefix
+  // (`/assets/jyx2-3d/scenes/<id>/`, see external.sceneMetaUrlPrefix above).
+  if (sceneDir) {
+    const publicMetaDir = path.resolve('public', 'assets', 'jyx2-3d', 'scenes', modId);
+    fs.mkdirSync(publicMetaDir, { recursive: true });
+    let metas = 0;
+    for (const file of walkFiles(sceneDir)) {
+      if (!file.endsWith('.meta.json')) continue;
+      fs.copyFileSync(file, path.join(publicMetaDir, path.basename(file)));
+      metas++;
+    }
+    console.log(`  scene metas published: ${metas} -> ${path.relative(process.cwd(), publicMetaDir)}`);
+  }
 
   const real3d = pkg.scenes.filter((s) => s.sceneGltfUrl).length;
   const battle3d = (pkg.battles ?? []).filter((b) => b.battleSceneGltfUrl).length;

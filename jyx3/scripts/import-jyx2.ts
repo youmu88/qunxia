@@ -899,8 +899,8 @@ function mapSkillCover(idx: number): SkillCoverType {
   return arr[idx] ?? 'POINT';
 }
 
-function mapModelStyle(sex: number, idNum: number): ModelStyle {
-  if (sex === 1) return 'swordswoman';
+function mapModelStyle(sex: number, idNum: number, femaleSexCode = 1): ModelStyle {
+  if (sex === femaleSexCode) return 'swordswoman';
   if (idNum === 0) return 'hero';
   if (idNum >= 100) return 'bandit';
   if ([5, 30, 57, 64, 65, 69, 70, 73, 74].includes(idNum)) return 'elder';
@@ -1149,6 +1149,8 @@ interface BuildModOptions {
     sceneDir: string;
     /** URL prefix the MOD serves those files under (e.g. `assets/scenes/`). */
     sceneUrlPrefix: string;
+    /** URL prefix for `<scene>.meta.json` when the MOD's metas live apart from the shared GLB pool. */
+    sceneMetaUrlPrefix?: string;
     /** Story scripts are supplied separately (compiled from the MOD's structured Lua). */
     skipScriptTranspile?: boolean;
   };
@@ -1177,6 +1179,9 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
     settingsMap.set(String(s.Name ?? ''), String(s.Value ?? ''));
   }
   const storyIdNameFixes = parseStoryIdNameFixes(modDir);
+  // Names collected from scene NPC nodes (node path leaf → story id) when the MOD's own
+  // ModSetting carries no StoryIdNameFixes (V1 workshops don't).
+  const derivedStoryNames: Record<string, string> = {};
 
   // Load Lua scripts
   const luaScripts: Record<string, string> = {};
@@ -1361,6 +1366,9 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
   // Characters
   const modelManifest = loadModelManifest();
   const importCaps = resolveModRules(opts.rules);
+  // V1 CharacterConfig (jynew 3D remake, 诗酒 workshops) codes Sexual 1=男 2=女;
+  // the archived jyx2 tables use the opposite code.
+  const femaleSexCode = opts.external ? 2 : 1;
   const characters: CharacterDef[] = rawChars.map((ch) => {
     const idNum = Number(ch.Id ?? 0);
     const sexNum = Number(ch.Sexual ?? 0);
@@ -1401,9 +1409,9 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       name: charName,
       title: idNum === 0 ? '江湖初出' : '武林中人',
       portraitId: String(ch.Pic ?? idNum),
-      modelStyle: mapModelStyle(sexNum, idNum),
+      modelStyle: mapModelStyle(sexNum, idNum, femaleSexCode),
       gltfUrl,
-      sex: sexNum === 1 ? 'female' : 'male',
+      sex: sexNum === femaleSexCode ? 'female' : 'male',
       level: Math.max(1, Math.min(opts.rules?.defaultMaxLevel ?? 60, Number(ch.Level ?? 1))),
       exp: Math.max(0, Number(ch.Exp ?? 0)),
       maxHp: Math.max(10, Number(ch.MaxHp ?? 100)),
@@ -1485,6 +1493,10 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
   const modSceneDir = opts.external?.sceneDir ?? path.join(PUBLIC_3D_ASSETS, 'scenes', modKey);
   const sceneUrl = (file: string): string =>
     opts.external ? `${opts.external.sceneUrlPrefix}${file}` : `/assets/jyx2-3d/scenes/${modKey}/${file}`;
+  const sceneMetaUrl = (file: string): string =>
+    opts.external?.sceneMetaUrlPrefix
+      ? `${opts.external.sceneMetaUrlPrefix}${file}`
+      : sceneUrl(file);
   const exactStemByMapId = new Map<string, string>();
   const metaByMapId = new Map<string, ExportedMetaJson>();
   for (const m of rawMaps) {
@@ -1677,6 +1689,12 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       }
       if (info.kind === 'npc') {
         if (info.characterId !== '0') {
+          // Talk(id)/Join(id) use script-level story ids; when the Character row for that id is an
+          // unrelated namesake (e.g. 丐帮弟子 93 → 昆仑弟子) the scene node's Chinese name is the
+          // only truthful display name, so record it before the id gets remapped.
+          if (nodeHint && /[\u4e00-\u9fff]/.test(nodeHint) && !derivedStoryNames[info.characterId]) {
+            derivedStoryNames[info.characterId] = nodeHint;
+          }
           info.characterId = resolveStoryCharacterId(
             info.characterId,
             nodeHint || undefined,
@@ -2029,7 +2047,7 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       subtitle: isWorld ? '纵横武林 · 四海豪杰聚中原' : sceneFile,
       unitySceneName: sceneFile || undefined,
       sceneGltfUrl: hasReal3d ? sceneUrl(`${sceneFile}.glb`) : undefined,
-      sceneMetaUrl: hasReal3d ? sceneUrl(`${sceneFile}.meta.json`) : undefined,
+      sceneMetaUrl: hasReal3d ? sceneMetaUrl(`${sceneFile}.meta.json`) : undefined,
       isWorldMap: isWorld,
       hasPointLight: tags.includes('POINTLIGHT') || undefined,
       noNavAgent: tags.includes('NONAVAGENT') || undefined,
@@ -2106,7 +2124,7 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       name: String(b.Name ?? `战斗${idNum}`),
       sceneId: startSceneId,
       battleSceneGltfUrl: hasBattle3d ? sceneUrl(`${battleMapName}.glb`) : undefined,
-      battleSceneMetaUrl: hasBattle3d ? sceneUrl(`${battleMapName}.meta.json`) : undefined,
+      battleSceneMetaUrl: hasBattle3d ? sceneMetaUrl(`${battleMapName}.meta.json`) : undefined,
       shadowOnlyNodePaths: battleShadowOnly.length > 0 ? battleShadowOnly : undefined,
       bgmId: String(b.Music ?? 5),
       canRetreat: true,
@@ -2223,7 +2241,9 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
       autoBattleOnly: opts.autoBattleOnly,
       battleTimeScale: opts.battleTimeScale,
       storyIdNameFixes:
-        Object.keys(storyIdNameFixes).length > 0 ? storyIdNameFixes : undefined,
+        Object.keys({ ...derivedStoryNames, ...storyIdNameFixes }).length > 0
+          ? { ...derivedStoryNames, ...storyIdNameFixes }
+          : undefined,
     },
     startSceneId,
     protagonistId: protChar.id,

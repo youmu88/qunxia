@@ -297,10 +297,10 @@ export interface StoryContext {
   /** Invoke a custom API registered via `jyx3.api.register(...)`. */
   callApi: <T = unknown>(name: string, ...args: unknown[]) => Promise<T>;
 
-  /** Legacy JYX2 Lua API namespace (see `src/sdk/jyx2Compat.ts`). */
-  jyx2?: Record<string, (...args: any[]) => any>;
+  /** Legacy JYX2 Lua API namespace (see `src/sdk/jyx2Compat.ts`); always installed by createStoryContext. */
+  jyx2: Record<string, (...args: any[]) => any>;
   /** Shared Lua-style globals read/written by legacy Lua story scripts (`GLOBAL_*`, `TRANS`, ...). */
-  luaGlobals?: Record<string, any>;
+  luaGlobals: Record<string, any>;
 }
 
 /**
@@ -405,7 +405,11 @@ export function createStoryContext(
     setBool: (k, v) => host.setFlagInt(String(k), v ? 1 : 0),
   };
 
+  const luaGlobals = opts?.luaGlobals ?? {};
   const ctxObj: StoryContext = {
+    luaGlobals,
+    // Replaced right below by createJyx2Compat (needs the finished ctx object as its argument).
+    jyx2: {},
     get sceneId() {
       return host.currentSceneId;
     },
@@ -716,7 +720,6 @@ export function createStoryContext(
     },
   };
 
-  ctxObj.luaGlobals = opts?.luaGlobals ?? {};
   ctxObj.jyx2 = createJyx2Compat(ctxObj, { getTableRows: opts?.getTableRows });
   installJyx2GlobalShims(ctxObj, { getTableRows: opts?.getTableRows });
   return ctxObj;

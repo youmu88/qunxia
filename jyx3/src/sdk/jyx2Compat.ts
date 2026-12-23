@@ -1,4 +1,5 @@
 import type { StoryContext } from './story';
+import { RY_LINE_INIT_OPS, RY_LINE5_BOSS_OPS } from './jyRyLineInitData';
 
 /**
  * Runtime compatibility layer for the legacy JYX2 Lua story API (workshop mods such as
@@ -215,7 +216,9 @@ export function createJyx2Compat(
     !(skillLevelOf(roleId, skillId) >= num(level));
   jy.notTryBattleWithConfig = async (cfg: unknown) => !(await (jy.TryBattleWithConfig as AnyFn)(cfg));
   jy.notJudgeLq = (n: unknown) => num(globals().GLOBAL_LQ_COUNT) < num(n);
-  jy.isNewPlayer = () => ctx.getFlagInt('NEW_PLAYER_DONE') === 0;
+  // ryZhouMu.lua: isNewPlayer() = 没有周目存档 且 没有 archive_5.dat（多周目通关存档）。
+  // Web 没有 ES3 文件：周目数据落在 `ADD:` flags，用 ADDITION_EXISTS 标记写过周目数据。
+  jy.isNewPlayer = () => ctx.getFlagInt('ADDITION_EXISTS') === 0;
   jy.notisNewPlayer = () => !(jy.isNewPlayer as AnyFn)();
 
   // ---------------------------------------------------------------- Scene / cutscene
@@ -471,6 +474,7 @@ export function createJyx2Compat(
     `ADD:${path === undefined || path === null ? '' : luaStr(path)}:${luaStr(key)}`;
   jy.SaveAdditionInt = (key: unknown, value: unknown, path?: unknown) => {
     ctx.setFlagInt(additionKey(key, path), Math.trunc(num(value)));
+    if (path === undefined || path === null) ctx.setFlagInt('ADDITION_EXISTS', 1);
   };
   jy.LoadAdditionInt = (key: unknown, path?: unknown): number => {
     const raw = ctx.getFlag(additionKey(key, path));
@@ -478,6 +482,7 @@ export function createJyx2Compat(
   };
   jy.SaveAdditionData = (key: unknown, data: unknown, path?: unknown) => {
     ctx.setFlag(additionKey(key, path), JSON.stringify(data ?? null));
+    if (path === undefined || path === null) ctx.setFlagInt('ADDITION_EXISTS', 1);
   };
   jy.LoadAdditionTable = (key: unknown, path?: unknown): unknown => {
     const raw = ctx.getFlag(additionKey(key, path));
@@ -497,6 +502,7 @@ export function createJyx2Compat(
     g.GLOBAL_S_JY_ADD_COUNT = 0;
     g.S_ITEM = {};
     ctx.setFlagInt('GLOBAL_ZHOU_MU', 0);
+    ctx.setFlagInt('ADDITION_EXISTS', 0);
   };
 
   jy.loadGameConst = () => {
@@ -562,7 +568,8 @@ export function createJyx2Compat(
     }
   };
   jy.SetSceneCanIn = (mapId: unknown, condition: unknown) => {
-    ctx.setFlagInt(`SCENE_CANIN_${num(mapId)}`, condition ? 0 : 1);
+    // Same key/shape the engine reads (GameRuntimeData.SetSceneEntraceCondition): 0 = 可进入.
+    ctx.setFlagInt(`SceneEntraceCondition_${num(mapId)}`, condition ? 0 : 1);
   };
   jy.refreshConsleShow = () => {
     const g = globals();
@@ -706,10 +713,37 @@ export function createJyx2Compat(
   jy.PoisonAllTeam = (_value: unknown) => {
     log('PoisonAllTeam: 暂未支持');
   };
-  jy.initLine = (lineId: unknown) => {
-    ctx.setFlagInt(caseKey(2), num(lineId));
-    (jy.initSceneStatus as AnyFn)(lineId);
-    log(`initLine(${num(lineId)}): 路线初始化未完全移植`);
+  // Ported 1:1 from rybridge.lua initLine(lineId): the 5 route branches (scene entry rules, NPC
+  // show/hide, event rewrites, 邪线 boss buffs). The op table is generated from the Lua source
+  // (jyRyLineInitData.ts).
+  jy.initLine = async (lineId: unknown) => {
+    const line = num(lineId);
+    ctx.setFlagInt(caseKey(2), line);
+    for (const op of RY_LINE_INIT_OPS[line] ?? []) {
+      if (op.t === 'sceneStatus') (jy.initSceneStatus as AnyFn)(line);
+      else if (op.t === 'boss5') (jy.increaseBossForLine5 as AnyFn)();
+      else if (op.t === 'obj') ctx.replaceSceneObject(op.scene, op.path, op.state);
+      else await (jy.RyModifyEvent as AnyFn)(...op.args);
+    }
+  };
+  jy.increaseBossForLine5 = () => {
+    for (const [fn, ...args] of RY_LINE5_BOSS_OPS) {
+      const rid = args[0];
+      const n = args[1] ?? 0;
+      switch (fn) {
+        case 'AddHp': ctx.addHp(rid, n); break;
+        case 'AddMp': ctx.addMp(rid, n); break;
+        case 'AddSpeed': ctx.addSpeed(rid, n); break;
+        case 'AddHeal': ctx.addHeal(rid, n); break;
+        case 'AddAttack': ctx.addAttack(rid, n); break;
+        case 'AddWuchang': ctx.addWuchang(rid, n); break;
+        case 'AddYujian': ctx.addYujian(rid, n); break;
+        case 'AddAllBaseAttr': (jy.AddAllBaseAttr as AnyFn)(rid, n); break;
+        case 'AddAllExAttr': (jy.AddAllExAttr as AnyFn)(rid, n); break;
+        case 'ReplaceSkillByIndex': (jy.ReplaceSkillByIndex as AnyFn)(...args); break;
+        default: log(`increaseBossForLine5: 未映射 ${fn}`);
+      }
+    }
   };
   jy.LearnByItem = () => {
     log('LearnByItem: 暂未支持');

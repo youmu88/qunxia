@@ -899,11 +899,12 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
     if (cond.startsWith('!(') && cond.endsWith(')') && stripOuterParens(cond.slice(1)) === cond.slice(2, -1)) {
       return cond.slice(2, -1);
     }
-    if (cond.startsWith('!ctx.')) {
+    const hasTopLevelBool = Boolean(splitTopLevelOp(cond, ' && ') || splitTopLevelOp(cond, ' || '));
+    if (!hasTopLevelBool && cond.startsWith('!ctx.')) {
       return cond.slice(1);
     }
     // Simple top-level comparison inversion (only if no top-level && or ||)
-    if (!splitTopLevelOp(cond, ' && ') && !splitTopLevelOp(cond, ' || ')) {
+    if (!hasTopLevelBool) {
       for (const [op, inv] of [
         [' === ', ' !== '],
         [' !== ', ' === '],
@@ -916,7 +917,9 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
         if (parts) return `${parts[0]}${inv}${parts[1]}`;
       }
     }
-    return cond.startsWith('ctx.') ? `!${cond}` : `!(${cond})`;
+    // Anything else stays parenthesised: `!ctx.a() && ctx.b()` negates only the first call and
+    // flips the whole guard (guard clauses are emitted as `if (negated) return`).
+    return `!(${cond})`;
   };
 
   // Pass 0: Collapse jumps to exit-only labels (`::L:: return` or `::L:: <EOF>`) directly into `return`
