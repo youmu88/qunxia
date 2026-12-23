@@ -8,7 +8,8 @@ import { readProjectFromDisk } from './localWorkspaceServer';
 import { typecheckModScriptsStrict } from './tsProgramValidator';
 
 async function main() {
-  const targetArg = process.argv[2] ?? 'public/mods/sample.json';
+  // pnpm 会把 `--` 原样透传给脚本（npm 会吞掉），`pnpm run validate:mod -- <path>` 时要跳过它。
+  const targetArg = process.argv.slice(2).find((a) => a !== '--') ?? 'public/mods/sample.json';
   const abs = path.resolve(process.cwd(), targetArg);
 
   let rawMod: unknown;
