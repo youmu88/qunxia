@@ -1535,6 +1535,7 @@ export class WuxiaEngine {
           }
         }
 
+        this.refreshBakedEntitiesAfterCompose(sceneDef, hasRealGlb, mySeq);
         this.applyCurrentQuality(this.worldGroup);
         this.applyBakedEntityTransforms(sceneDef);
         this.applySceneNodeOverrides(sceneDef);
@@ -1666,6 +1667,42 @@ export class WuxiaEngine {
     return { obj: holder, sig };
   }
 
+  /**
+   * Whether the entity is drawn by a node baked into the scene GLB. Once the GLB has been
+   * composed we can check that the target node actually exists; when it is missing (e.g. a mod
+   * whose scene data is mapped onto borrowed geometry) the entity has to fall back to its own
+   * model / mesh instead of leaving only an interaction ring on screen.
+   */
+  private isNpcBakedInGlb(npc: SceneDef['npcs'][number], hasRealGlb: boolean): boolean {
+    if (!hasRealGlb || npc.gltfUrl) return false;
+    if (!npc.embeddedInScene && !npc.targetNodePaths?.length) return false;
+    if (this.composedScene && npc.targetNodePaths?.length) {
+      return this.resolveTargetNodes(npc.targetNodePaths, npc.position).length > 0;
+    }
+    return true;
+  }
+
+  private isChestBakedInGlb(chest: SceneDef['chests'][number], hasRealGlb: boolean): boolean {
+    if (!hasRealGlb || chest.gltfUrl) return false;
+    if (!chest.embeddedInScene && !chest.targetNodePaths?.length) return false;
+    if (this.composedScene && chest.targetNodePaths?.length) {
+      return this.resolveTargetNodes(chest.targetNodePaths, chest.position).length > 0;
+    }
+    return true;
+  }
+
+  private npcEntitySig(npc: SceneDef['npcs'][number], hasRealGlb: boolean): string {
+    const info = this.characterCatalog.get(npc.characterId);
+    const customUrl = npc.gltfUrl || info?.gltfUrl;
+    return `npc|${npc.characterId}|${npc.entityKind ?? 'npc'}|${customUrl ?? ''}|${
+      this.isNpcBakedInGlb(npc, hasRealGlb) ? 1 : 0
+    }|${npc.interactRadius}|${info?.modelStyle ?? 'hero'}`;
+  }
+
+  private chestEntitySig(chest: SceneDef['chests'][number], hasRealGlb: boolean): string {
+    return `chest|${this.isChestBakedInGlb(chest, hasRealGlb) ? 1 : 0}|${chest.gltfUrl ?? ''}`;
+  }
+
   private createNpcObjectForDef(
     npc: SceneDef['npcs'][number],
     hasRealGlb: boolean,
@@ -1675,13 +1712,8 @@ export class WuxiaEngine {
   ): { obj: THREE.Object3D; sig: string } {
     const info = this.characterCatalog.get(npc.characterId);
     const customUrl = npc.gltfUrl || info?.gltfUrl;
-    const isBakedInGlb =
-      hasRealGlb &&
-      !npc.gltfUrl &&
-      (Boolean(npc.embeddedInScene) || Boolean(npc.targetNodePaths?.length));
-    const sig = `npc|${npc.characterId}|${npc.entityKind ?? 'npc'}|${customUrl ?? ''}|${
-      isBakedInGlb ? 1 : 0
-    }|${npc.interactRadius}|${info?.modelStyle ?? 'hero'}`;
+    const isBakedInGlb = this.isNpcBakedInGlb(npc, hasRealGlb);
+    const sig = this.npcEntitySig(npc, hasRealGlb);
 
     let obj: THREE.Object3D;
     if (isBakedInGlb) {
@@ -1766,11 +1798,8 @@ export class WuxiaEngine {
     syncSeq: number,
     pending?: Promise<void>[]
   ): { obj: THREE.Object3D; sig: string } {
-    const isBakedInGlb =
-      hasRealGlb &&
-      !chest.gltfUrl &&
-      (Boolean(chest.embeddedInScene) || Boolean(chest.targetNodePaths?.length));
-    const sig = `chest|${isBakedInGlb ? 1 : 0}|${chest.gltfUrl ?? ''}`;
+    const isBakedInGlb = this.isChestBakedInGlb(chest, hasRealGlb);
+    const sig = this.chestEntitySig(chest, hasRealGlb);
 
     let group: THREE.Object3D;
     if (isBakedInGlb) {
@@ -1933,6 +1962,49 @@ export class WuxiaEngine {
     this.worldGroup.add(obj);
     this.entityObjects.set(`${kind}:${id}`, { kind, id, obj });
     this.pickableEntities.push(obj);
+  }
+
+  /**
+   * `populateSceneEntities` runs before the scene GLB finishes composing, so entities that
+   * target a baked GLB node are assumed to be drawn by that node until the node index exists.
+   * Once the GLB is composed, rebuild the entities whose target node turned out to be missing
+   * so they fall back to their own model / mesh instead of leaving only an interaction ring.
+   */
+  private refreshBakedEntitiesAfterCompose(sceneDef: SceneDef, hasRealGlb: boolean, seq: number): void {
+    if (!hasRealGlb) return;
+    const syncSeq = this.entitySyncSeq;
+    const rebuild = (
+      key: string,
+      kind: EditorEntityKind,
+      id: string,
+      nextSig: string,
+      build: () => { obj: THREE.Object3D; sig: string }
+    ): void => {
+      const prevSig = this.entityVisualSigs.get(key);
+      if (!prevSig || prevSig === nextSig) return;
+      const old = this.entityObjects.get(key);
+      if (old) {
+        this.worldGroup.remove(old.obj);
+        disposeObjectSubtree(old.obj);
+        this.entityObjects.delete(key);
+      }
+      this.entityTargetPaths.delete(key);
+      this.chestLids.delete(key);
+      const created = build();
+      this.entityVisualSigs.set(key, created.sig);
+      this.registerEntity(kind, id, created.obj);
+    };
+    for (const npc of sceneDef.npcs) {
+      rebuild(`npc:${npc.id}`, 'npc', npc.id, this.npcEntitySig(npc, hasRealGlb), () =>
+        this.createNpcObjectForDef(npc, hasRealGlb, seq, syncSeq)
+      );
+    }
+    for (const chest of sceneDef.chests) {
+      rebuild(`chest:${chest.id}`, 'chest', chest.id, this.chestEntitySig(chest, hasRealGlb), () =>
+        this.createChestObjectForDef(chest, hasRealGlb, seq, syncSeq)
+      );
+    }
+    this.pickableEntities = Array.from(this.entityObjects.values()).map((e) => e.obj);
   }
 
   private buildBigMapLabelTexture(text: string): THREE.CanvasTexture {
@@ -2495,15 +2567,7 @@ export class WuxiaEngine {
     }
 
     for (const npc of sceneDef.npcs) {
-      const info = this.characterCatalog.get(npc.characterId);
-      const customUrl = npc.gltfUrl || info?.gltfUrl;
-      const isBakedInGlb =
-        hasRealGlb &&
-        !npc.gltfUrl &&
-        (Boolean(npc.embeddedInScene) || Boolean(npc.targetNodePaths?.length));
-      const nextSig = `npc|${npc.characterId}|${npc.entityKind ?? 'npc'}|${customUrl ?? ''}|${
-        isBakedInGlb ? 1 : 0
-      }|${npc.interactRadius}|${info?.modelStyle ?? 'hero'}`;
+      const nextSig = this.npcEntitySig(npc, hasRealGlb);
       rebuildIfChanged(
         `npc:${npc.id}`,
         'npc',
@@ -2520,11 +2584,7 @@ export class WuxiaEngine {
     }
 
     for (const chest of sceneDef.chests) {
-      const isBakedInGlb =
-        hasRealGlb &&
-        !chest.gltfUrl &&
-        (Boolean(chest.embeddedInScene) || Boolean(chest.targetNodePaths?.length));
-      const nextSig = `chest|${isBakedInGlb ? 1 : 0}|${chest.gltfUrl ?? ''}`;
+      const nextSig = this.chestEntitySig(chest, hasRealGlb);
       rebuildIfChanged(
         `chest:${chest.id}`,
         'chest',

@@ -865,6 +865,35 @@ function inferEntityFromLua(
   return { kind: 'object', characterId: '0' };
 }
 
+/**
+ * V1 talk scripts identify speakers in the "story / portrait id" space — the same id names the
+ * `head/<id>.png` portrait and the `StoryIdNameFixes` entry — which is not the character table's
+ * primary key. Generic roles show the split: portrait id 93 is 丐帮弟子 (rows 271-280 carry
+ * `portraitId: '93'`) while character row 93 is 昆仑弟子. Resolve the story id through
+ * `CharacterDef.portraitId` before using it as a character id, preferring a row whose name
+ * matches the scene node; story-only ids (店小二/韦小宝) get '0' instead of borrowing an
+ * unrelated character that happens to share the number.
+ */
+function resolveStoryCharacterId(
+  storyId: string,
+  displayNameHint: string | undefined,
+  byId: Map<string, CharacterDef>,
+  idsByPortrait: Map<string, string[]>
+): string {
+  if (!storyId || storyId === '0') return storyId;
+  const direct = byId.get(storyId);
+  const portraitMatches = idsByPortrait.get(storyId) ?? [];
+  if (displayNameHint) {
+    if (direct?.name === displayNameHint) return storyId;
+    const named = portraitMatches.find((id) => byId.get(id)?.name === displayNameHint);
+    if (named) return named;
+    if (portraitMatches.length > 0) return portraitMatches[0];
+    return direct ? '0' : storyId;
+  }
+  if (direct) return storyId;
+  return portraitMatches[0] ?? storyId;
+}
+
 function mapSkillCover(idx: number): SkillCoverType {
   const arr: SkillCoverType[] = ['POINT', 'LINE', 'CROSS', 'RECT', 'RHOMBUS'];
   return arr[idx] ?? 'POINT';
@@ -1416,6 +1445,15 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
     };
   });
   const charSet = new Set(characters.map((c) => c.id));
+  const charsById = new Map(characters.map((c) => [c.id, c]));
+  const charIdsByPortrait = new Map<string, string[]>();
+  for (const c of characters) {
+    const portrait = String(c.portraitId ?? '');
+    if (!portrait) continue;
+    const list = charIdsByPortrait.get(portrait);
+    if (list) list.push(c.id);
+    else charIdsByPortrait.set(portrait, [c.id]);
+  }
 
   // Build map lookups
   const mapById = new Map<string, Record<string, unknown>>();
@@ -1616,6 +1654,22 @@ export async function buildJyxModPackage(opts: BuildModOptions): Promise<ModPack
         (hasInteractive ? luaScripts[ev.interactiveEventId] : undefined) ??
         (hasUseItem ? luaScripts[ev.useItemEventId] : undefined);
       const info = inferEntityFromLua(luaCode, charSet);
+      if (info.kind === 'npc' && info.characterId !== '0') {
+        const rawNodePath = ev.targetNodePaths?.[0] ?? '';
+        const hint =
+          rawNodePath.includes('/NPC/') || rawNodePath.includes('/Dynamic/')
+            ? (rawNodePath.split('/').pop() ?? '')
+                .replace(/\s*\(\d+\)\s*$/, '')
+                .replace(/\d+$/, '')
+                .trim()
+            : '';
+        info.characterId = resolveStoryCharacterId(
+          info.characterId,
+          hint || undefined,
+          charsById,
+          charIdsByPortrait
+        );
+      }
       const charDef = characters.find((c) => c.id === info.characterId);
 
       // Match real Unity MapChest metadata (by targetNodePaths + closest XZ coordinate)
