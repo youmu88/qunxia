@@ -227,6 +227,28 @@ function dedupeSharedTargetPaths(scenes: ModPackage['scenes']): number {
   return stripped;
 }
 
+/**
+ * 诗酒芳华录 (jy_ry) 场景补丁 —— 该 MOD 的 3D 场景借用了 jyx2 的 GLB 池，V1 场景 meta 里
+ * 有些剧情槽没有可落的节点：dedupeSharedTargetPaths 剥掉共享路径后变成「无路径 + embedded」，
+ * 引擎把无路径 NPC 当成「已烘焙进 GLB」→ 只剩隐形交互圈（能对话、画面没人）。
+ * 河洛客栈 18 号槽就是 2010「黄蓉入队」的入口：2008 给完银子后
+ * `ReplaceSceneObject("NPC/黄蓉","1")` 才该让她现身，所以按脚本里的节点名把它补成
+ * 黄蓉 的独立模型槽（默认隐藏，显隐交给脚本的 ReplaceSceneObject）。
+ */
+function applyJyRySceneFixups(pkg: ModPackage): number {
+  if (pkg.meta.id !== 'jy_ry') return 0;
+  const scene = pkg.scenes.find((s) => s.id === '1');
+  const slot = scene?.npcs.find((n) => n.id === 'npc_1_18_21');
+  if (!slot || slot.eventIndex !== 18) return 0;
+  slot.characterId = '56';
+  slot.displayName = '黄蓉';
+  slot.gltfUrl = pkg.characters.find((c) => c.id === '56')?.gltfUrl ?? '/assets/jyx2-3d/models/Huangrong.glb';
+  slot.hiddenByDefault = true;
+  slot.embeddedInScene = false;
+  slot.targetNodePaths = ['NPC/黄蓉', 'NPC/黄蓉2'];
+  return 1;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const jyx3Root = process.cwd();
@@ -296,6 +318,8 @@ async function main(): Promise<void> {
   if (detached) console.log(`  triggers detached from another trigger's NPC node: ${detached}`);
   const dedupedPaths = dedupeSharedTargetPaths(pkg.scenes);
   if (dedupedPaths) console.log(`  shared npc targetNodePaths deduped (keep first): ${dedupedPaths}`);
+  const sceneFixups = applyJyRySceneFixups(pkg);
+  if (sceneFixups) console.log(`  jy_ry scene slot fixups: ${sceneFixups}`);
 
   // Every V1 config table, all columns (compat layer), replacing same-named partial tables.
   const full = buildFullConfigTables(await loadV1ConfigTablesRaw(configDir));

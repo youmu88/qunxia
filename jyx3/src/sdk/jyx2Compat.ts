@@ -62,7 +62,13 @@ export function createJyx2Compat(
     return Number.isNaN(n) ? undefined : n;
   };
   jy.tostring = (v: unknown) => luaStr(v);
-  jy.typeof = (v: unknown) => typeof v;
+  // xLua `typeof(x)` returns a System.Type handle whose GetMethod("X") yields a callable.
+  // Scripts that use Unity reflection (马车 92111) just need a non-crashing stand-in.
+  jy.typeof = (v: unknown) => ({
+    __clrType: typeof v,
+    Name: typeof v,
+    GetMethod: () => () => undefined,
+  });
   jy.pairs = (t: unknown) => t ?? [];
   jy['table.insert'] = (t: any, ...vals: any[]) => {
     if (Array.isArray(t)) t.push(...vals);
@@ -837,6 +843,37 @@ export function installJyx2GlobalShims(ctx: StoryContext, opts: Jyx2CompatOption
         AttackPoison: 'attackPoison', Level: 'level', Exp: 'exp', Hurt: 'hurt', Poison: 'poison',
         HpInc: 'hpInc',
       };
+      // V1 RoleInstance views (item afterScrpit scripts read these): Portrait Data.Pic, the
+      // 修炼 slot (Xiulianwupin), equipment ids (Weapon/Armor), the skill list as C#-like
+      // `List<SkillInstance>` (Count / RemoveAt / skill.GetLevel…), plus the mutators they call.
+      const skillViews = (skills: Array<{ skillId: string; level?: number; exp?: number }> | undefined) => {
+        const list: any[] = (skills ?? []).map((sk) => {
+          const sid = num(sk.skillId);
+          const lv = num(sk.level, 1);
+          const view: Record<string, any> = {
+            Key: sid,
+            Id: sid,
+            skillId: String(sk.skillId ?? ''),
+            level: lv,
+            Level: lv,
+            exp: num(sk.exp),
+            Name: String(findRow('v1cfg_skill', sid)?.Name ?? ''),
+            GetLevel: () => lv,
+            GetSkill: () => view,
+            ResetSkill: () => {},
+          };
+          return view;
+        });
+        Object.defineProperty(list, 'Count', { get: () => list.length, enumerable: false });
+        (list as any).RemoveAt = (index: unknown) => {
+          const i = Math.trunc(num(index));
+          if (i < 0 || i >= list.length) return;
+          const cur = ctx.getRoleRuntime?.(rid);
+          const next = (cur?.skills ?? []).filter((_, k) => k !== i).map((s) => ({ ...s }));
+          ctx.setRoleRuntimeField?.(rid, 'skills', next);
+        };
+        return list;
+      };
       return new Proxy(base, {
         get(t, prop) {
           if (typeof prop !== 'string') return Reflect.get(t, prop);
@@ -845,7 +882,32 @@ export function installJyx2GlobalShims(ctx: StoryContext, opts: Jyx2CompatOption
           if (prop === 'Name') return (rt?.name as string) ?? ctx.getRoleConfig?.(rid)?.name ?? '';
           if (prop === 'MpType') return rt?.mpType === 'yin' ? 0 : rt?.mpType === 'yang' ? 1 : 2;
           if (prop === 'Zuoyouhubo') return rt?.zuoyouhubo ? 1 : 0;
-          if (prop === 'Wugongs') return rt?.skills ?? [];
+          if (prop === 'Data') return { Pic: (rt?.portraitId as string) ?? '', Name: rt?.name ?? '' };
+          if (prop === 'Xiulianwupin') {
+            const v = rt?.xiulianItemId;
+            return v === undefined || v === null || v === '' ? -1 : num(v, -1);
+          }
+          if (prop === 'Weapon') return rt?.weaponId ? num(rt.weaponId) : -1;
+          if (prop === 'Armor') return rt?.armorId ? num(rt.armorId) : -1;
+          if (prop === 'Wugongs') return skillViews(rt?.skills as any);
+          if (prop === 'Recover') {
+            return () => {
+              const cur = snapshot();
+              if (!cur) return;
+              ctx.setRoleRuntimeField?.(rid, 'hp', num(cur.maxHp));
+              ctx.setRoleRuntimeField?.(rid, 'mp', num(cur.maxMp));
+            };
+          }
+          if (prop === 'LimitAllAttrs' || prop === 'ResetSkillCasts') return () => {};
+          if (prop === 'GetWeaponProperty' || prop === 'GetArmorProperty') {
+            const slot = prop === 'GetWeaponProperty' ? 'weaponId' : 'armorId';
+            return (name: unknown) => {
+              const cur = snapshot();
+              const idRaw = cur?.[slot];
+              const row = idRaw ? findRow('v1cfg_item', num(idRaw)) : undefined;
+              return row ? num(row[luaStr(name)]) : 0;
+            };
+          }
           const key = V1_ATTR[prop];
           if (key) return rt?.[key] ?? 0;
           return undefined;
@@ -864,6 +926,16 @@ export function installJyx2GlobalShims(ctx: StoryContext, opts: Jyx2CompatOption
             ctx.setRoleRuntimeField?.(rid, 'zuoyouhubo', num(value) !== 0);
             return true;
           }
+          if (prop === 'Xiulianwupin') {
+            const n = num(value, -1);
+            ctx.setRoleRuntimeField?.(rid, 'xiulianItemId', n >= 0 ? String(n) : undefined);
+            return true;
+          }
+          if (prop === 'Weapon' || prop === 'Armor') {
+            const n = num(value, 0);
+            ctx.setRoleRuntimeField?.(rid, prop === 'Weapon' ? 'weaponId' : 'armorId', n > 0 ? String(n) : undefined);
+            return true;
+          }
           const key = V1_ATTR[prop];
           if (key) {
             ctx.setRoleRuntimeField?.(rid, key, num(value));
@@ -874,7 +946,7 @@ export function installJyx2GlobalShims(ctx: StoryContext, opts: Jyx2CompatOption
         },
       });
     },
-    GetItemCount: (id: unknown) => (ctx.haveItem(num(id)) ? 1 : 0),
+    GetItemCount: (id: unknown) => (ctx.getItemCount ? ctx.getItemCount(num(id)) : ctx.haveItem(num(id)) ? 1 : 0),
     IsRoleInTeam: (id: unknown) => ctx.inTeam(num(id)),
     GetTeamMembersCount: () => ctx.getTeamMembersCount(),
     GetTeamId: () => [],
@@ -912,7 +984,7 @@ export function installJyx2GlobalShims(ctx: StoryContext, opts: Jyx2CompatOption
       SkillInstance: (id: unknown) => ({ Key: num(id), Level: 0 }),
       RuntimeEnvSetup: { CurrentModConfig: { IsConsoleEnable: true, BattleTimeScale: 1 } },
     },
-    UnityEngine: { GameObject: { Find: () => null } },
+    UnityEngine: { GameObject: { Find: () => undefined } },
     System: { String: 'string' },
     MessageBox: {
       ConfirmOrCancel: (msg: unknown, onOk?: () => void, onCancel?: () => void) => {

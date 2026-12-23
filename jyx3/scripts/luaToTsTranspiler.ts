@@ -714,6 +714,18 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
   // Track `local` declarations and zero-based Lua array literals (`{ [0] = ... }`)
   const declaredVars = new Set<string>();
   const hoistedVars = new Set<string>();
+
+  // Lua colon method calls on a local object (`runtime:GetRole(x)` → lowered `runtime.GetRole(x)`)
+  // must keep their receiver: translateExpr only sees the flattened name and would emit
+  // `ctx.jyx2["runtime.GetRole"](…)` — a compat-Proxy no-op that returns undefined, so the next
+  // `role.Key` / `role.Data.Pic` throws TypeError. When the receiver root is a local (or hoisted)
+  // variable, emit the real method call on that object instead.
+  const callLocalMethods = (src: string): string =>
+    src.replace(
+      /ctx\.jyx2\["([A-Za-z_$][A-Za-z0-9_$]*)(\.[A-Za-z0-9_$.]+)"\]\(/g,
+      (m, root: string, rest: string) =>
+        declaredVars.has(root) || hoistedVars.has(root) ? `${root}${rest}(` : m
+    );
   const zeroBasedArrays = new Set<string>();
 
   type IrNode =
@@ -1030,7 +1042,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
       else if (n.kind === 'stmt') bodyLines.push(`  ${n.code}`);
     }
     const code = `import type { StoryContext } from 'jyx3';\n\nexport async function run(ctx: StoryContext): Promise<void> {\n${bodyLines.join('\n')}\n}\n`;
-    return { code: rewriteLuaGlobals(code), usedStateMachine: false, isLegacyStub: false };
+    return { code: callLocalMethods(rewriteLuaGlobals(code)), usedStateMachine: false, isLegacyStub: false };
   }
 
   // Pass 1: Try exact structured forward-only emission (`if`, `if/else`, labeled blocks)
@@ -1225,7 +1237,7 @@ export function transpileLuaEventToTs(luaSource: string, scriptKey: string): Tra
 
   const structuredCode = tryEmitStructuredForward(normIr);
   if (structuredCode) {
-    return { code: rewriteLuaGlobals(structuredCode), usedStateMachine: false, isLegacyStub: false };
+    return { code: callLocalMethods(rewriteLuaGlobals(structuredCode)), usedStateMachine: false, isLegacyStub: false };
   }
 
   // Fallback: deterministic basic-block state machine (for genuine backward loops / overlapping DAGs)
@@ -1337,5 +1349,5 @@ ${caseStrs.join('\n')}
   }
 }
 `;
-  return { code: rewriteLuaGlobals(code), usedStateMachine: true, isLegacyStub: false };
+  return { code: callLocalMethods(rewriteLuaGlobals(code)), usedStateMachine: true, isLegacyStub: false };
 }

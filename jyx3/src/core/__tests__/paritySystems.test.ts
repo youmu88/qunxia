@@ -466,4 +466,32 @@ describe('paritySystems — Audio, Chest, Ownership, Castration, Shop & Lua APIs
     expect(weiKeys.length).toBe(5);
     expect(weiKeys.filter((k) => rt.sceneObjectStates[k])).toHaveLength(1);
   });
+
+  it('ReplaceSceneObject falls back to displayName when no targetNodePaths match (NPC/黄蓉 style V1 paths)', () => {
+    const mod: ModPackage = structuredClone(TEST_MOD);
+    const s0 = mod.scenes.find((s) => s.id === mod.startSceneId)!;
+    s0.npcs.push({
+      id: 'npc_name_slot',
+      characterId: mod.protagonistId,
+      displayName: '黄蓉',
+      position: { x: 8, y: 0, z: 18 },
+      rotY: 0,
+      interactRadius: 2.8,
+      eventIndex: 18,
+      hiddenByDefault: true,
+    });
+
+    useGameStore.getState().setActiveMod(mod);
+    useGameStore.getState().startNewGame();
+
+    useGameStore.getState()._createLuaBridgeHost().replaceSceneObject('', 'NPC/黄蓉', '1');
+    let rt = useGameStore.getState().runtime!;
+    expect(rt.hiddenEntities).toContain('show:npc_name_slot');
+    expect(rt.sceneObjectStates[`${s0.id}:NPC/黄蓉`]).toBe(true);
+
+    // `NPC/黄蓉-外` (node-name suffix) still resolves to the same displayName slot.
+    useGameStore.getState()._createLuaBridgeHost().replaceSceneObject('', 'NPC/黄蓉-外', '0');
+    rt = useGameStore.getState().runtime!;
+    expect(rt.hiddenEntities).toContain('npc_name_slot');
+  });
 });

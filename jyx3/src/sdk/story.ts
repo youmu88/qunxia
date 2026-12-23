@@ -181,6 +181,8 @@ export interface StoryContext {
   addItemWithoutHint: (itemId: number, count?: number) => void;
   haveItem: (itemId: number, count?: number) => boolean;
   haveItemBool: (itemId: number, count?: number) => boolean;
+  /** Exact item count (V1 `GameRuntimeData.Instance:GetItemCount`); falls back to haveItem → 0/1. */
+  getItemCount: (itemId: number) => number;
   useItem: (itemId: number) => boolean;
   npcGetItem: (roleId: number, itemId: number, count?: number) => void;
   roleUseItem: (roleId: number, itemId: number) => void;
@@ -562,6 +564,10 @@ export function createStoryContext(
     },
     haveItem: (itemId, count = 1) => host.haveItem(Number(itemId) || 0, Number(count) || 1),
     haveItemBool: (itemId, count = 1) => host.haveItem(Number(itemId) || 0, Number(count) || 1),
+    getItemCount: (itemId) => {
+      const id = Number(itemId) || 0;
+      return host.getItemCount?.(id) ?? (host.haveItem(id, 1) ? 1 : 0);
+    },
     useItem: (itemId) => host.useItemMatch(Number(itemId) || 0),
     npcGetItem: (roleId, itemId, count = 1) =>
       host.npcGetItem(Number(roleId) || 0, Number(itemId) || 0, Number(count) || 1),

@@ -3224,6 +3224,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           if (sid === moneyItemId) return (get().runtime?.silver ?? 0) >= need;
           return (get().runtime?.inventory.find((i) => i.itemId === sid)?.count ?? 0) >= need;
         },
+        getItemCount: (itemId) => {
+          const sid = String(itemId);
+          const moneyItemId = get().activeMod.jyx2Meta?.moneyItemId ?? '174';
+          if (sid === moneyItemId) return get().runtime?.silver ?? 0;
+          return get().runtime?.inventory.find((i) => i.itemId === sid)?.count ?? 0;
+        },
         useItemMatch: (itemId) => {
           return ctx.useItemId === String(itemId);
         },
@@ -3985,7 +3991,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           const hide = stateVal === '' || stateVal === '0' || stateVal === 'false';
           const stateKey = `${targetSc}:${objPath}`;
           const cleanObjPath = normalizeLegacyUnityPath(objPath.replace(/^Level\//, ''));
-          const matchedNpcs =
+          let matchedNpcs =
             scDef?.npcs.filter((n) =>
               n.targetNodePaths?.some((p) => {
                 const cleanP = normalizeLegacyUnityPath(p.replace(/^Level\//, ''));
@@ -3997,6 +4003,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
                 );
               })
             ) ?? [];
+          // Unity node paths the imported scene has no `targetNodePaths` for (e.g. `NPC/黄蓉`,
+          // `NPC/东方白` — V1 scripts toggle slots by the original node name while the scene meta
+          // only knows displayName). Fall back to the NPC whose displayName matches the path leaf.
+          if (matchedNpcs.length === 0 && cleanObjPath.startsWith('NPC/')) {
+            const leaf = cleanObjPath.slice(cleanObjPath.lastIndexOf('/') + 1);
+            const base = leaf.split('-')[0];
+            const byName =
+              scDef?.npcs.find((n) => n.displayName === leaf) ??
+              (base !== leaf ? scDef?.npcs.find((n) => n.displayName === base) : undefined);
+            if (byName) matchedNpcs = [byName];
+          }
           set((s) => {
             if (!s.runtime) return s;
             const nextHidden = new Set(s.runtime.hiddenEntities);

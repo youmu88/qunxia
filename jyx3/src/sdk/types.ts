@@ -190,6 +190,8 @@ export interface StoryBridgeHost {
 
   addItem: (itemId: number, count: number, showHint: boolean) => void;
   haveItem: (itemId: number, count?: number) => boolean;
+  /** Exact inventory count (money item counts silver) — V1 `GetItemCount` semantics. */
+  getItemCount?: (itemId: number) => number;
   useItemMatch: (itemId: number) => boolean;
 
   join: (roleId: number, showHint: boolean) => void;
