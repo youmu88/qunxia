@@ -21,7 +21,7 @@ import {
   RUNTIME_AND_EDITOR_CREDITS,
   TOOLCHAIN_CREDITS,
 } from '../../core/meta/openSourceCredits';
-import { rollProtagonistStats } from '../../core/rpg/roleLogic';
+import { PROTAGONIST_ATTR_TIER_MAX, rollProtagonistStats } from '../../core/rpg/roleLogic';
 import type { RoleInstance } from '../../core/schema/saveSchema';
 import { useGameStore } from '../../store/gameStore';
 import { CustomModPanelModal } from './CustomModPanelModal';
@@ -169,19 +169,21 @@ export const TitleScreen: React.FC = () => {
           () => null
         ) as RollPanelExtraData | null | undefined) ?? null)
       : null;
+  // 进度条分母 = 摇点四档的最高档，跟 roleLogic 的摇点真源共用同一个常量（不在这里再写一份端点）。
+  // MOD 仍可用 ui.getRollPanelExtra 的 attrMax 逐条覆盖（见下方 jyx2AttrItems）。
   const defaultAttrItems: Array<{ key: string; label: string; max: number }> = [
-    { key: 'maxMp', label: t('内力'), max: useJyx2Roller ? 40 : 160 },
-    { key: 'attack', label: t('武力'), max: useJyx2Roller ? 30 : 40 },
-    { key: 'qinggong', label: t('轻功'), max: useJyx2Roller ? 30 : 40 },
-    { key: 'defence', label: t('防御'), max: useJyx2Roller ? 30 : 35 },
-    { key: 'maxHp', label: t('生命'), max: useJyx2Roller ? 50 : 240 },
-    { key: 'heal', label: t('医疗'), max: useJyx2Roller ? 30 : 25 },
-    { key: 'usePoison', label: t('使毒'), max: 30 },
-    { key: 'dePoison', label: t('解毒'), max: 30 },
-    { key: 'quanzhang', label: t('拳掌'), max: useJyx2Roller ? 30 : 35 },
-    { key: 'yujian', label: t('剑术'), max: useJyx2Roller ? 30 : 35 },
-    { key: 'shuadao', label: t('刀术'), max: 30 },
-    { key: 'anqi', label: t('暗器'), max: 30 },
+    { key: 'maxMp', label: t('内力'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'attack', label: t('武力'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'qinggong', label: t('轻功'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'defence', label: t('防御'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'maxHp', label: t('生命'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'heal', label: t('医疗'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'usePoison', label: t('使毒'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'dePoison', label: t('解毒'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'quanzhang', label: t('拳掌'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'yujian', label: t('剑术'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'shuadao', label: t('刀术'), max: PROTAGONIST_ATTR_TIER_MAX },
+    { key: 'anqi', label: t('暗器'), max: PROTAGONIST_ATTR_TIER_MAX },
   ];
   const extraAttrLabels: Record<string, string> = {
     iq: t('资质'),

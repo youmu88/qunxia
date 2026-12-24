@@ -4329,14 +4329,12 @@ export class WuxiaEngine {
 
       this.post.render();
 
-      if (this.mode === 'battle') {
+      // 屏幕标签（名字/血条）统一 20Hz 节流：战斗模式原本每帧全量投影 + 全量 setState，
+      // 是战斗画面的固定每帧开销；非战斗模式早就有节流——同一机制不该两种待遇。
+      this.labelCooldown += dt;
+      if (this.labelCooldown > 0.05) {
+        this.labelCooldown = 0;
         this.emitScreenLabels();
-      } else {
-        this.labelCooldown += dt;
-        if (this.labelCooldown > 0.05) {
-          this.labelCooldown = 0;
-          this.emitScreenLabels();
-        }
       }
     };
     tick();

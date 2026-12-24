@@ -18,6 +18,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    version: '2.0.8',
+    date: '2026-12-24',
+    items: [
+      '战棋大幅提速：AI 决策与移动范围计算优化，技能特效与头顶标签的每帧开销下降，九阳神功、降龙十八掌等大技能不再卡顿',
+      '新游戏开局属性改为 66 / 88 / 99 / 199 四档抽取，取代原来的连续随机数',
+      '「左右互搏」改为只有资质抽到最低档时才触发',
+    ],
+  },
+  {
     version: '2.0.7',
     date: '2026-12-21',
     items: [

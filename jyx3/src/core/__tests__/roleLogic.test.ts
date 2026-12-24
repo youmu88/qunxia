@@ -7,18 +7,61 @@ import {
   depoisonAllyOutOfBattle,
   getEffectiveStats,
   healAllyOutOfBattle,
+  PROTAGONIST_ATTR_TIERS,
+  rollJyx2ProtagonistStats,
   rollProtagonistStats,
   useItemOnRole,
 } from '../rpg/roleLogic';
 import { GameSaveDataSchema } from '../schema/saveSchema';
 
+/** 经典档摇点覆盖的属性（其余属性沿用角色定义值，不在四档之内）。 */
+const CLASSIC_ROLL_KEYS = [
+  'maxHp', 'maxMp', 'attack', 'defence', 'qinggong', 'iq',
+  'quanzhang', 'yujian', 'shuadao', 'qimen', 'anqi', 'heal',
+  'usePoison', 'dePoison',
+] as const;
+/** jyx2 档摇点覆盖的属性。 */
+const JYX2_ROLL_KEYS = [
+  'maxHp', 'maxMp', 'attack', 'defence', 'qinggong', 'iq', 'heal', 'usePoison',
+  'dePoison', 'quanzhang', 'yujian', 'shuadao', 'anqi',
+] as const;
+const TIER_SET = new Set<number>(PROTAGONIST_ATTR_TIERS);
+
+/** 取摇点覆盖过的属性值（其余字段沿用角色定义，不参与四档断言）。 */
+function rolledValues(role: object, keys: readonly string[]): number[] {
+  const rec = role as Record<string, unknown>;
+  return keys.map((k) => Number(rec[k]));
+}
+
 describe('roleLogic & SaveSchema', () => {
-  it('rolls protagonist stats deterministically and grants Zuoyouhubo at low IQ', () => {
+  it('rolls protagonist stats into the 66/88/99/199 tiers and gates Zuoyouhubo on the lowest tier', () => {
     const protDef = TEST_MOD.characters.find((c) => c.id === TEST_MOD.protagonistId)!;
     const role = rollProtagonistStats(protDef, '令狐冲', () => 0.05);
     expect(role.name).toBe('令狐冲');
-    expect(role.iq).toBeLessThanOrEqual(45);
+    for (const value of rolledValues(role, CLASSIC_ROLL_KEYS)) {
+      expect(TIER_SET.has(value)).toBe(true);
+    }
+    // rng()=0.05 → 四档下标 0：资质抽到最低档，左右互搏触发。
+    expect(role.iq).toBe(PROTAGONIST_ATTR_TIERS[0]);
     expect(role.zuoyouhubo).toBe(true);
+  });
+
+  it('keeps both rollers inside the four tiers and spreads them across attributes', () => {
+    const protDef = TEST_MOD.characters.find((c) => c.id === TEST_MOD.protagonistId)!;
+    // 依次喂四个下标的抽样值：0→66、0.26→88、0.51→99、0.76→199（第一个值被 mpType 硬币吃掉）
+    const seq = [0, 0.26, 0.51, 0.76];
+    let i = 0;
+    const role = rollJyx2ProtagonistStats(protDef, undefined, () => seq[i++ % seq.length]);
+    const values = rolledValues(role, JYX2_ROLL_KEYS);
+    expect(new Set(values).size).toBeGreaterThan(1);
+    for (const value of values) expect(TIER_SET.has(value)).toBe(true);
+
+    const lowest = rollJyx2ProtagonistStats(protDef, undefined, () => 0);
+    const highest = rollJyx2ProtagonistStats(protDef, undefined, () => 0.999);
+    expect(lowest.iq).toBe(PROTAGONIST_ATTR_TIERS[0]);
+    expect(lowest.zuoyouhubo).toBe(true);
+    expect(highest.iq).toBe(Math.max(...PROTAGONIST_ATTR_TIERS));
+    expect(highest.zuoyouhubo).toBe(false);
   });
 
   it('equips weapon/armor and reflects effective stats', () => {

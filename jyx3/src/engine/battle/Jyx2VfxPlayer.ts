@@ -730,6 +730,8 @@ class RuntimeShurikenEmitter {
   private simTime = 0;
   private delaySec: number;
   private emitAccum = 0;
+  /** 空槽搜索游标：免得到次发射都从池头开始线性扫描。 */
+  private freeCursor = 0;
   private burstFired: number[];
   private scaleMul: number;
   private disposed = false;
@@ -842,7 +844,17 @@ class RuntimeShurikenEmitter {
   }
 
   private spawnOne(): void {
-    const slot = this.particles.find((p) => !p.alive);
+    // 空槽游标：原本每颗子弹都 particles.find(p => !p.alive) 从池头扫一遍，
+    // 九阳级特效（4 发射器 × 最多 180 粒子）每帧要发射上百颗，这里是 O(池长 × 发射数)。
+    let slot: SimParticle | undefined;
+    for (let scan = 0; scan < this.maxCount; scan++) {
+      const i = (this.freeCursor + scan) % this.maxCount;
+      if (!this.particles[i].alive) {
+        slot = this.particles[i];
+        this.freeCursor = (i + 1) % this.maxCount;
+        break;
+      }
+    }
     if (!slot) return;
     const d = this.data;
 
@@ -1075,10 +1087,9 @@ class RuntimeShurikenEmitter {
 
     for (let i = 0; i < this.maxCount; i++) {
       const p = this.particles[i];
-      if (!p.alive) {
-        this.mesh.setMatrixAt(i, TMP_ZERO_MAT);
-        continue;
-      }
+      // 死粒子不再写矩阵：建池时已全池置零，寿命到期那一刻（下方）也写过零矩阵，
+      // 每帧再写一遍是纯浪费（九阳级 4 发射器 × 180 粒子 = 每帧 720 次矩阵上传）。
+      if (!p.alive) continue;
       p.age += step;
       if (p.age >= p.lifetime) {
         p.alive = false;

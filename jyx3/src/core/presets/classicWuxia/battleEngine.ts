@@ -15,6 +15,7 @@ import {
   applyExpAndLevelUp,
   addInventoryItem,
   buildItemMap,
+  buildSkillMap,
   createRoleInstance,
   getEffectiveStats,
   getRoleMaxTili,
@@ -35,7 +36,6 @@ import {
 import type {
   BattleDef,
   BattleGridConfig,
-  ItemDef,
   ModPackage,
   SkillDef,
 } from '../../schema/modSchema';
@@ -616,8 +616,8 @@ export function getUsableBattleSkills(
   mod: ModPackage,
   hooks?: CoreHookInvoker | null
 ): RoleInstance['skills'] {
-  const defaultSkills = () =>
-    unit.role.skills.filter((sk) => Boolean(mod.skills.find((s) => s.id === sk.skillId)));
+  const skillsById = buildSkillMap(mod);
+  const defaultSkills = () => unit.role.skills.filter((sk) => skillsById.has(sk.skillId));
   if (hooks?.hasHook('battle.getUsableSkills')) {
     const out = hooks.invokeHookSync(
       'battle.getUsableSkills',
@@ -1625,11 +1625,18 @@ function buildTurnOrderImpl(
 ): string[] {
   const defaultOrder = (curUnits: BattleUnit[]): string[] => {
     const itemsById = buildItemMap(mod);
+    // 轻功一次算好：在比较器里现算，O(n log n) 次比较每次都要重新合成一遍装备/Buff 属性。
+    const qinggongById = new Map<string, number>();
+    for (const u of curUnits) {
+      if (u.alive) {
+        qinggongById.set(u.unitId, getEffectiveStats(u.role, itemsById, hooks).qinggong);
+      }
+    }
     return curUnits
       .filter((u) => u.alive)
       .sort((a, b) => {
-        const qa = getEffectiveStats(a.role, itemsById, hooks).qinggong;
-        const qb = getEffectiveStats(b.role, itemsById, hooks).qinggong;
+        const qa = qinggongById.get(a.unitId) ?? 0;
+        const qb = qinggongById.get(b.unitId) ?? 0;
         if (qb !== qa) return qb - qa;
         const na = Number(a.role.characterId);
         const nb = Number(b.role.characterId);
@@ -1696,9 +1703,19 @@ function getReachableCellsImpl(
   ];
   visited.set(gridKey(unit.col, unit.row), 0);
   const result: GridCoord[] = [];
+  // 占位表一次建好：BFS 每格要查四个邻居，逐邻居线性扫全体单位是 O(格数 × 单位数)。
+  // 首胜即所得，与 getUnitAt 的「数组序第一个存活单位」一致。
+  const occupancy = new Map<string, BattleUnit>();
+  for (const u of state.units) {
+    if (!u.alive) continue;
+    const ok = gridKey(u.col, u.row);
+    if (!occupancy.has(ok)) occupancy.set(ok, u);
+  }
 
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
+  // 头指针出队：queue.shift() 每次把整条数组往前搬一格，BFS 退化成 O(n²)。
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
     if (cur.dist > 0) result.push(cur.c);
     if (cur.dist >= budget) continue;
 
@@ -1706,10 +1723,10 @@ function getReachableCellsImpl(
       const next = { col: cur.c.col + d.col, row: cur.c.row + d.row };
       if (!isInsideGrid(state.grid, next)) continue;
       if (isCellBlocked(state.grid, next)) continue;
-      const occupant = getUnitAt(state.units, next);
+      const k = gridKey(next.col, next.row);
+      const occupant = occupancy.get(k);
       if (occupant && occupant.unitId !== unit.unitId) continue;
 
-      const k = gridKey(next.col, next.row);
       const nextDist = cur.dist + 1;
       const prev = visited.get(k);
       if (prev === undefined || nextDist < prev) {
@@ -1733,9 +1750,17 @@ function findPathImpl(
   const parent = new Map<string, GridCoord | null>();
   const queue: GridCoord[] = [from];
   parent.set(gridKey(from.col, from.row), null);
+  // 占位表与头指针出队，理由同 getReachableCells（线性占位查询 + shift() 头删）。
+  const occupancy = new Map<string, BattleUnit>();
+  for (const u of state.units) {
+    if (!u.alive) continue;
+    const ok = gridKey(u.col, u.row);
+    if (!occupancy.has(ok)) occupancy.set(ok, u);
+  }
 
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
     if (cur.col === to.col && cur.row === to.row) {
       const path: GridCoord[] = [];
       let step: GridCoord | null = cur;
@@ -1751,7 +1776,7 @@ function findPathImpl(
       const k = gridKey(next.col, next.row);
       if (parent.has(k)) continue;
       if (!isInsideGrid(state.grid, next) || isCellBlocked(state.grid, next)) continue;
-      const occ = getUnitAt(state.units, next);
+      const occ = occupancy.get(k);
       if (occ && occ.unitId !== unitId) continue;
       parent.set(k, cur);
       queue.push(next);
@@ -1783,12 +1808,19 @@ export function getCastableTargets(
   if (params.castRange === 0) {
     return isCellBlocked(grid, origin) ? [] : [origin];
   }
+  // 只在施法者周围的包围盒里扫：盒外格子的曼哈顿距离必大于施法范围。AI 打分要跑
+  // 「移动点 × 武功」次，每次全网格扫描是热路径上白拿的开销。
+  const range = params.castRange;
   const out: GridCoord[] = [];
-  for (let r = 0; r < grid.rows; r++) {
-    for (let c = 0; c < grid.cols; c++) {
+  const rMin = Math.max(0, origin.row - range);
+  const rMax = Math.min(grid.rows - 1, origin.row + range);
+  const cMin = Math.max(0, origin.col - range);
+  const cMax = Math.min(grid.cols - 1, origin.col + range);
+  for (let r = rMin; r <= rMax; r++) {
+    for (let c = cMin; c <= cMax; c++) {
       const coord = { col: c, row: r };
       if (isCellBlocked(grid, coord)) continue;
-      if (manhattan(origin, coord) <= params.castRange) {
+      if (manhattan(origin, coord) <= range) {
         out.push(coord);
       }
     }
@@ -2138,20 +2170,6 @@ function getWeaponSkillExtraAttack(
   return 0;
 }
 
-/**
- * Item lookup for hot paths (AI scoring calls `estimateSkillDamage` thousands of times per turn):
- * rebuilt only when the MOD's item list is replaced or changes length. Read-only.
- */
-const itemMapCache = new WeakMap<readonly ItemDef[], { size: number; map: Map<string, ItemDef> }>();
-function cachedItemMap(mod: ModPackage): Map<string, ItemDef> {
-  const items = mod.items;
-  const hit = itemMapCache.get(items);
-  if (hit && hit.size === items.length) return hit.map;
-  const map = buildItemMap(mod);
-  itemMapCache.set(items, { size: items.length, map });
-  return map;
-}
-
 function estimateSkillDamageImpl(
   caster: BattleUnit,
   target: BattleUnit,
@@ -2218,7 +2236,7 @@ function estimateSkillDamageImpl(
     }
     return base;
   }
-  const itemsById = cachedItemMap(mod);
+  const itemsById = buildItemMap(mod);
   const weapon = caster.role.weaponId ? itemsById.get(caster.role.weaponId) : undefined;
   const armor = caster.role.armorId ? itemsById.get(caster.role.armorId) : undefined;
 
@@ -4112,6 +4130,18 @@ function computeBestAIActionImpl(
     const foes = state.units.filter((u) => u.alive && u.team !== unit.team);
     const allies = state.units.filter((u) => u.alive && u.team === unit.team);
     if (foes.length === 0) return { rest: true, actionKind: 'rest' };
+    // 按格建索引：在覆盖格里找敌人/盟友原本是逐个线性 find，而这个打分循环一个回合要跑上万次。
+    // 首胜即所得，与原来的 .find（数组序第一个）结果一致。
+    const foesByCell = new Map<string, BattleUnit>();
+    for (const f of foes) {
+      const k = gridKey(f.col, f.row);
+      if (!foesByCell.has(k)) foesByCell.set(k, f);
+    }
+    const alliesByCell = new Map<string, BattleUnit>();
+    for (const a of allies) {
+      const k = gridKey(a.col, a.row);
+      if (!alliesByCell.has(k)) alliesByCell.set(k, a);
+    }
 
     const candidateMoves: GridCoord[] = [
       { col: unit.col, row: unit.row },
@@ -4159,10 +4189,11 @@ function computeBestAIActionImpl(
       }
     }
 
+    const skillsById = buildSkillMap(mod);
     const usableSkills = getUsableBattleSkills(unit, mod, hooks)
       .map((learned) => ({
         learned,
-        def: mod.skills.find((s) => s.id === learned.skillId),
+        def: skillsById.get(learned.skillId),
       }))
       .filter(
         (x): x is { learned: { skillId: string; level: number; exp: number }; def: SkillDef } =>
@@ -4170,6 +4201,28 @@ function computeBestAIActionImpl(
           unit.role.mp >= x.def!.mpCost &&
           unit.role.tili >= getSkillMinTiliToUse(x.def!)
       );
+
+    // 覆盖格缓存：除 LINE 外，覆盖范围只由（武功, 等级, 目标格）决定，与施法者站在哪无关。
+    // 上千个（移动点 × 武功 × 目标）组合里，不同的覆盖格集合只有几十个，没必要每次重建 Set。
+    // 注册了 battle.getSkillCoverCells 时自定义钩子可能读施法者位置，那条路不进缓存。
+    const coverCacheable = !hooks?.hasHook('battle.getSkillCoverCells');
+    const coverCache = new Map<string, GridCoord[]>();
+    const affectedCellsFor = (
+      casterPos: GridCoord,
+      targetPos: GridCoord,
+      skill: SkillDef,
+      skillLevel: number
+    ): GridCoord[] => {
+      const cacheable = coverCacheable && skill.coverType !== 'LINE';
+      const key = cacheable ? `${skill.id}|${skillLevel}|${targetPos.col},${targetPos.row}` : '';
+      if (cacheable) {
+        const hit = coverCache.get(key);
+        if (hit) return hit;
+      }
+      const cells = getAffectedCells(casterPos, targetPos, skill, state.grid, skillLevel, hooks);
+      if (cacheable) coverCache.set(key, cells);
+      return cells;
+    };
 
     let bestScore = -Infinity;
     let bestDecision: AIDecision = { rest: true, actionKind: 'rest' };
@@ -4186,26 +4239,19 @@ function computeBestAIActionImpl(
         const targets = getCastableTargets(virtualCaster, skill, state.grid, learned.level);
 
         for (const targetPos of targets) {
-          const affected = getAffectedCells(
-            movePos,
-            targetPos,
-            skill,
-            state.grid,
-            learned.level,
-            hooks
-          );
+          const affected = affectedCellsFor(movePos, targetPos, skill, learned.level);
           let score = 0;
 
           if (isHeal) {
             for (const c of affected) {
-              const ally = allies.find((a) => a.col === c.col && a.row === c.row);
+              const ally = alliesByCell.get(gridKey(c.col, c.row));
               if (ally && ally.role.hp < ally.role.maxHp * 0.65) {
                 score += (ally.role.maxHp - ally.role.hp) * 1.4;
               }
             }
           } else {
             for (const c of affected) {
-              const foe = foes.find((f) => f.col === c.col && f.row === c.row);
+              const foe = foesByCell.get(gridKey(c.col, c.row));
               if (foe) {
                 const est = estimateSkillDamage(
                   virtualCaster,
@@ -4263,7 +4309,12 @@ function computeBestAIActionImpl(
     let bestDist = Infinity;
     let bestMove: GridCoord | undefined;
     for (const movePos of candidateMoves) {
-      const nearest = Math.min(...foes.map((f) => manhattan(movePos, { col: f.col, row: f.row })));
+      // 逐个比小：Math.min(...foes.map(...)) 每个移动点都要新分配一个数组。
+      let nearest = Infinity;
+      for (const f of foes) {
+        const d = manhattan(movePos, { col: f.col, row: f.row });
+        if (d < nearest) nearest = d;
+      }
       if (nearest < bestDist) {
         bestDist = nearest;
         if (movePos.col !== unit.col || movePos.row !== unit.row) {

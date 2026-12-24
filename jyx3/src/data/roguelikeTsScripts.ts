@@ -743,6 +743,10 @@ export function registerRogueRules(sdk: Jyx3Sdk) {
   // 3. 伤害观测：仅记录输出、承伤与最高单击，不改写原伤害结果
   sdk.hook('battle.calcSkillDamage', (ctx, next) => {
     const res = next(ctx);
+    // AI 打分每回合要估算上千次伤害（移动点 × 武功 × 目标 × 覆盖格）：估算值不是真打
+    // 出来的，既不累计统计也不触发成就——否则一次估算就要跑一遍 updateRunStats
+    // + updateRecords + evaluateAchievements（成就表全量遍历 + 时间戳），卡顿全在这里。
+    if (ctx.isEstimate) return res;
     if (!res || res.dodged || res.immune || (res.damage || 0) <= 0) return res;
     const dmg = Math.floor(res.damage);
 

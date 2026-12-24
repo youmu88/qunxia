@@ -1,6 +1,6 @@
 import { overridable } from '../../runtime/engineOverrides';
 import { toLuaArray, type CoreHookInvoker } from '../../extensions/coreHookTypes';
-import type { CharacterDef, ItemDef, ModPackage } from '../../schema/modSchema';
+import type { CharacterDef, ItemDef, ModPackage, SkillDef } from '../../schema/modSchema';
 import type { InventoryEntry, RoleInstance } from '../../schema/saveSchema';
 import { t, tMod } from '../../i18n';
 import { getModRules } from '../../rules/modRules';
@@ -36,6 +36,25 @@ export const JYX2_LEVEL_UP_EXP = [
   3850, 5050, 6350, 7750, 9250, 10850, 12550, 14350, 16750, 18250,
   21400, 24700, 28150, 31750, 35500, 39400, 43450, 47650, 52000, 60000,
 ];
+
+/**
+ * 起始属性四档：摇点时每条属性各自独立抽其中一档，取代「每条属性一个随机区间」的纯随机。
+ * 单一真源——摇点逻辑与摇点面板的进度条上限都读它，不要在 UI 里再写一份端点。
+ */
+export const PROTAGONIST_ATTR_TIERS = [66, 88, 99, 199] as const;
+
+/** 四档里的最高档：摇点面板进度条的分母。 */
+export const PROTAGONIST_ATTR_TIER_MAX: number = PROTAGONIST_ATTR_TIERS.reduce(
+  (acc, tier) => Math.max(acc, tier),
+  0
+);
+
+/** 抽一档：把 rng() ∈ [0,1) 均匀映射到四个下标，越界兜底到末档。 */
+function rollAttrTier(rng: () => number): number {
+  const count = PROTAGONIST_ATTR_TIERS.length;
+  const idx = Math.min(count - 1, Math.max(0, Math.floor(rng() * count)));
+  return PROTAGONIST_ATTR_TIERS[idx];
+}
 
 function expNeededForLevelImpl(
   level: number,
@@ -260,38 +279,35 @@ export function createRoleInstance(def: CharacterDef): RoleInstance {
 }
 
 /**
- * 1:1 authentic jyx2 RandomPropertyComponent stat roller (GameConst.ProItemDic):
- * MaxMp 30-40, Attack 20-30, Qinggong 20-30, Defence 20-30, MaxHp 30-50,
- * Heal/UsePoison/DePoison/Quanzhang/Yujian/Shuadao/Anqi 20-30, IQ 30-100.
+ * 起始属性摇点（jyx2 档，`jyx2Meta.useJyx2Roller` 为真的 MOD 走这条）：12 条属性各自独立从
+ * 四档 {66, 88, 99, 199} 抽一档。阴阳属性类型不是数值属性，仍是硬币。
  */
 export function rollJyx2ProtagonistStats(
   def: CharacterDef,
   customName?: string,
   rng: () => number = Math.random
 ): RoleInstance {
-  const roll = (min: number, max: number) =>
-    Math.floor(rng() * (max - min + 1)) + min;
   const role = createRoleInstance(def);
   if (customName && customName.trim()) {
     role.name = customName.trim();
   }
-  role.mpType = roll(0, 1) === 0 ? 'yin' : 'yang';
-  role.maxMp = roll(30, 40);
+  role.mpType = Math.floor(rng() * 2) === 0 ? 'yin' : 'yang';
+  role.maxMp = rollAttrTier(rng);
   role.mp = role.maxMp;
-  role.attack = roll(20, 30);
-  role.qinggong = roll(20, 30);
-  role.defence = roll(20, 30);
-  role.maxHp = roll(30, 50);
+  role.attack = rollAttrTier(rng);
+  role.qinggong = rollAttrTier(rng);
+  role.defence = rollAttrTier(rng);
+  role.maxHp = rollAttrTier(rng);
   role.hp = role.maxHp;
-  role.heal = roll(20, 30);
-  role.usePoison = roll(20, 30);
-  role.dePoison = roll(20, 30);
-  role.quanzhang = roll(20, 30);
-  role.yujian = roll(20, 30);
-  role.shuadao = roll(20, 30);
-  role.anqi = roll(20, 30);
-  role.iq = roll(30, 100);
-  role.zuoyouhubo = role.iq <= 45;
+  role.heal = rollAttrTier(rng);
+  role.usePoison = rollAttrTier(rng);
+  role.dePoison = rollAttrTier(rng);
+  role.quanzhang = rollAttrTier(rng);
+  role.yujian = rollAttrTier(rng);
+  role.shuadao = rollAttrTier(rng);
+  role.anqi = rollAttrTier(rng);
+  role.iq = rollAttrTier(rng);
+  role.zuoyouhubo = role.iq <= PROTAGONIST_ATTR_TIERS[0];
   return role;
 }
 
@@ -311,27 +327,30 @@ export function rollProtagonistStats(
     if (useJyx2Bounds) {
       return rollJyx2ProtagonistStats(def, customName, rng);
     }
-    const roll = (min: number, max: number) =>
-      Math.floor(rng() * (max - min + 1)) + min;
     const role = createRoleInstance(def);
     if (customName && customName.trim()) {
       role.name = customName.trim();
     }
-    role.maxHp = roll(Math.max(120, def.maxHp - 30), def.maxHp + 45);
+    role.maxHp = rollAttrTier(rng);
     role.hp = role.maxHp;
-    role.maxMp = roll(Math.max(80, def.maxMp - 25), def.maxMp + 40);
+    role.maxMp = rollAttrTier(rng);
     role.mp = role.maxMp;
-    role.attack = roll(Math.max(18, def.attack - 5), def.attack + 8);
-    role.defence = roll(Math.max(12, def.defence - 4), def.defence + 6);
-    role.qinggong = roll(Math.max(20, def.qinggong - 5), def.qinggong + 8);
-    role.iq = roll(35, 95);
-    role.quanzhang = roll(15, 35);
-    role.yujian = roll(15, 35);
-    role.shuadao = roll(12, 30);
-    role.qimen = roll(10, 28);
-    role.anqi = roll(10, 28);
-    role.heal = roll(5, 25);
-    role.zuoyouhubo = role.iq <= 45;
+    role.attack = rollAttrTier(rng);
+    role.defence = rollAttrTier(rng);
+    role.qinggong = rollAttrTier(rng);
+    role.iq = rollAttrTier(rng);
+    role.quanzhang = rollAttrTier(rng);
+    role.yujian = rollAttrTier(rng);
+    role.shuadao = rollAttrTier(rng);
+    role.qimen = rollAttrTier(rng);
+    role.anqi = rollAttrTier(rng);
+    role.heal = rollAttrTier(rng);
+    // 使毒/解毒也要进四档：摇点面板上列出的 12 条属性全部走同一套档位，
+    // 不留两条取角色定义底值的例外（否则面板上就是「看起来不是四档」）。
+    role.usePoison = rollAttrTier(rng);
+    role.dePoison = rollAttrTier(rng);
+    // 左右互搏＝傻人有傻福：四档之下只有抽到最低档（66）的资质能触发。
+    role.zuoyouhubo = role.iq <= PROTAGONIST_ATTR_TIERS[0];
     return role;
   };
   const rolled = defaultRoll();
@@ -388,8 +407,42 @@ function getEffectiveStatsImpl(
 export const getEffectiveStats = overridable('rpg.getEffectiveStats', getEffectiveStatsImpl);
 
 
+/**
+ * 物品查表。战棋热路径每回合要它上千次（可达格 BFS → getMovePoints、回合排序、AI 打分的
+ * 伤害估算、施法结算），因此按 `mod.items` 数组身份 + 长度缓存：列表被整体替换或增减条目
+ * 时自动重建。返回的 Map 只读，调用方不要改它。
+ */
+const itemMapCache = new WeakMap<
+  readonly ItemDef[],
+  { size: number; map: Map<string, ItemDef> }
+>();
+
 export function buildItemMap(mod: ModPackage): Map<string, ItemDef> {
-  return new Map(mod.items.map((item) => [item.id, item]));
+  const items = mod.items;
+  const hit = itemMapCache.get(items);
+  if (hit && hit.size === items.length) return hit.map;
+  const map = new Map(items.map((item) => [item.id, item]));
+  itemMapCache.set(items, { size: items.length, map });
+  return map;
+}
+
+/**
+ * 武功查表，与 buildItemMap 同一套缓存策略。`getUsableBattleSkills` 与 AI 打分都要按 id
+ * 找武功定义，MOD 武功表上百条时线性 find 会成为热路径上的重复开销。
+ * 返回的 Map 只读，调用方不要改它。
+ */
+const skillMapCache = new WeakMap<
+  readonly SkillDef[],
+  { size: number; map: Map<string, SkillDef> }
+>();
+
+export function buildSkillMap(mod: ModPackage): Map<string, SkillDef> {
+  const skills = mod.skills;
+  const hit = skillMapCache.get(skills);
+  if (hit && hit.size === skills.length) return hit.map;
+  const map = new Map(skills.map((skill) => [skill.id, skill]));
+  skillMapCache.set(skills, { size: skills.length, map });
+  return map;
 }
 
 export interface LevelUpResult {
